@@ -1,5 +1,23 @@
 # 更新记录 / Changelog
 
+## 0.20.0
+
+### 主要更新
+
+- 默认导入整本书。书中同时有纯高亮和个人批注时，可选「仅含批注」，保留对应高亮。预览、确认和写入使用相同范围，切换书籍恢复「全部」。
+- 书单显示备份日期和笔记条数，优化大书库打开与搜索。按 Ctrl/Cmd+F 搜索，Esc 清空关键词。窄窗口选书时，Ctrl/Cmd+Enter 先进入预览。
+- 读取 WebDAV 目录或下载时可取消刷新，保留缓存和上次检查时间。已发出的请求可能继续，迟到结果会被忽略。开始保存缓存后不可取消。修复部分 WebDAV 错误响应被当作空目录的问题。
+- 新建目标笔记期间暂停导入。替换正文前会核对目标路径和内容，若笔记已变化则停止替换，需重新确认。
+- 改善长书模板渲染性能。保存默认模板时可继续编辑，后续修改会保留为未保存的草稿。
+
+### Highlights
+
+- Books with both plain highlights and personal notes now offer **Annotated**. It keeps each personal note with its highlight. Preview, confirmation and import use the same scope. Switching books restores **All**.
+- The book list shows backup dates and note counts. Large libraries open and filter faster. Use Ctrl/Cmd+F to search and Esc to clear the query. In the narrow book list, Ctrl/Cmd+Enter opens the preview first.
+- Cancel a WebDAV refresh during listing or download without changing the cache or last check time. Outstanding requests may finish, but late results are ignored. Cancellation stops once saving begins. Fixed a case where WebDAV errors could be mistaken for an empty folder.
+- Imports pause while a destination note is being created. If the destination path or contents change before replacement, the plugin stops and requires a fresh confirmation.
+- Improved template rendering for long books. Edits made while saving the default template remain visible as unsaved changes.
+
 ## 0.6.0
 
 ### Highlights / 主要更新

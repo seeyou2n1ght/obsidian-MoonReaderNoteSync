@@ -2,12 +2,16 @@
 
 /* Library modal & connection bar */
 .moonreader-library {
-    width: min(920px, 94vw);
+    width: min(960px, 94vw);
     height: min(760px, 84vh);
     max-height: 88vh;
     display: flex;
     flex-direction: column;
     overflow: hidden;
+}
+.moonreader-library button:focus-visible {
+    outline: 2px solid var(--interactive-accent);
+    outline-offset: -2px;
 }
 .moonreader-library > .modal-title,
 .moonreader-library > h2 {
@@ -32,6 +36,9 @@
     flex: 1 1 160px;
 }
 .moonreader-library-toolbar button {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
     height: auto;
     padding: 4px 8px;
     border-radius: var(--radius-s);
@@ -44,6 +51,14 @@
 .moonreader-library-toolbar button:hover {
     background: var(--background-modifier-hover);
     color: var(--text-normal);
+}
+.moonreader-library-toolbar button[data-setup="true"] {
+    color: var(--text-on-accent);
+    background: var(--interactive-accent);
+    padding: 6px 12px;
+}
+.moonreader-library-toolbar button[data-setup="true"]:hover {
+    background: var(--interactive-accent-hover);
 }
 .moonreader-library-toolbar [data-phase]::before {
     content: '◷';
@@ -65,7 +80,11 @@
     max-width: 100%;
 }
 .moonreader-source summary {
-    overflow-wrap: anywhere;
+    max-width: min(36vw, 240px);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: var(--font-ui-small);
     cursor: pointer;
 }
 .moonreader-source-info {
@@ -95,7 +114,7 @@
 /* Workspace & book sidebar */
 .moonreader-workspace {
     display: grid;
-    grid-template-columns: minmax(190px, 28%) minmax(0, 1fr);
+    grid-template-columns: minmax(196px, 29%) minmax(0, 1fr);
     flex: 1;
     min-height: 0;
     border: 1px solid var(--background-modifier-border);
@@ -113,9 +132,42 @@
     background: var(--background-secondary);
     border-right: 1px solid var(--background-modifier-border);
 }
-.moonreader-sidebar input {
-    width: 100%;
+.moonreader-search {
+    position: relative;
     flex-shrink: 0;
+}
+.moonreader-search input[type="search"] {
+    width: 100%;
+    padding-right: 32px;
+}
+.moonreader-search input::-webkit-search-cancel-button {
+    display: none;
+}
+.moonreader-search button,
+.moonreader-search kbd {
+    position: absolute;
+    top: 50%;
+    right: 4px;
+    transform: translateY(-50%);
+    color: var(--text-muted);
+    box-shadow: none;
+    border: 0;
+    background: transparent;
+}
+.moonreader-search button {
+    height: 24px;
+    width: 24px;
+    padding: 0;
+    font-size: 18px;
+}
+.moonreader-search kbd {
+    pointer-events: none;
+    font: inherit;
+    font-size: var(--font-ui-smaller);
+}
+.moonreader-search button:not([hidden]) + kbd,
+.moonreader-search:focus-within kbd {
+    display: none;
 }
 .moonreader-list-order {
     display: flex;
@@ -127,7 +179,7 @@
 .moonreader-list-order > .moonreader-meta {
     flex: 1;
     min-width: 0;
-    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
 }
 .moonreader-list-order button {
     background: transparent;
@@ -139,31 +191,60 @@
 }
 .moonreader-book-list {
     overflow-y: auto;
-    margin-top: 10px;
+    overscroll-behavior: contain;
+}
+.moonreader-no-results {
+    display: none;
+}
+.moonreader-book-group:not(:last-child) {
+    /* Estimate only complete groups of 40 rows until Chromium measures them. */
+    content-visibility: auto;
+    contain-intrinsic-height: auto 2300px;
 }
 .moonreader-library button.moonreader-book-item {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     align-items: center;
     width: 100%;
-    gap: 8px;
+    gap: 3px 6px;
     text-align: left;
     height: auto;
     min-height: 42px;
-    padding: 8px;
+    padding: 9px 10px;
     margin: 2px 0;
     border: 0;
+    border-radius: var(--radius-s);
+    line-height: 1.4;
     background: transparent;
     box-shadow: none;
     white-space: normal;
 }
 .moonreader-book-item > span:first-child {
-    flex: 1;
+    grid-column: 1;
     min-width: 0;
     overflow-wrap: anywhere;
     display: -webkit-box;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     overflow: hidden;
+}
+.moonreader-book-date {
+    grid-column: 1;
+    color: var(--text-muted);
+    font-size: var(--font-ui-smaller);
+}
+.moonreader-count {
+    grid-column: 3;
+    grid-row: 1 / 3;
+    padding: 1px 6px;
+    border-radius: var(--radius-m);
+    background: var(--background-modifier-hover);
+    color: var(--text-muted);
+    font-size: var(--font-ui-smaller);
+    font-variant-numeric: tabular-nums;
+}
+.moonreader-book-item[aria-selected="true"] > span:first-child {
+    font-weight: var(--font-semibold);
 }
 .moonreader-library button.moonreader-book-item:hover {
     background: var(--background-modifier-hover);
@@ -173,6 +254,8 @@
     box-shadow: inset 3px 0 var(--interactive-accent);
 }
 .moonreader-book-error {
+    grid-column: 2;
+    grid-row: 1 / 3;
     color: var(--text-warning);
 }
 
@@ -196,8 +279,13 @@
     border-bottom: 1px solid var(--background-modifier-border);
 }
 .moonreader-book-title {
-    margin: 0 0 4px;
+    margin: 0 0 8px;
     overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    line-height: 1.35;
 }
 .moonreader-meta {
     color: var(--text-muted);
@@ -212,6 +300,8 @@
 }
 .moonreader-preview-range {
     flex-wrap: wrap;
+    min-height: 26px;
+    font-variant-numeric: tabular-nums;
 }
 .moonreader-preview-status:empty,
 .moonreader-sort-feedback:empty {
@@ -228,6 +318,7 @@
     margin-top: 6px;
 }
 .moonreader-preview-controls label {
+    min-width: 0;
     color: var(--text-muted);
     font-size: var(--font-ui-small);
 }
@@ -257,11 +348,34 @@
 .moonreader-preview-controls > button[data-dirty="true"] {
     color: var(--text-warning);
 }
+.moonreader-scope {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    padding: 3px;
+    background: var(--background-secondary);
+    border-radius: var(--radius-m);
+}
+.moonreader-scope button[aria-pressed="true"] {
+    color: var(--text-normal);
+    background: var(--background-primary);
+    border-color: var(--background-modifier-border);
+    font-weight: var(--font-semibold);
+}
+.moonreader-preview-range > button {
+    color: var(--text-accent);
+    margin-left: auto;
+}
+.moonreader-preview-status {
+    flex-basis: 100%;
+}
 .moonreader-reading-body {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
     padding: 16px 24px 24px;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
 }
 .moonreader-warning {
     color: var(--text-warning);
@@ -338,8 +452,10 @@
     from { opacity: 0.45; }
     to { opacity: 1; }
 }
-.moonreader-book-preview .markdown-rendered {
-    animation: moonreader-fade-in 140ms ease-out;
+@media (prefers-reduced-motion: no-preference) {
+    .moonreader-book-preview .markdown-rendered {
+        animation: moonreader-fade-in 140ms ease-out;
+    }
 }
 .moonreader-preview-more {
     display: flex;
@@ -397,6 +513,8 @@
     align-items: center;
 }
 .moonreader-confirmation p {
+    overflow-wrap: anywhere;
+    min-width: 0;
     margin: 0 auto 0 0;
     font-size: var(--font-ui-small);
 }
@@ -411,11 +529,12 @@
 }
 .moonreader-import-actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
 }
 .moonreader-destination {
-    flex: 1;
+    flex: 1 1 180px;
     min-width: 0;
     font-size: var(--font-ui-small);
     overflow-wrap: anywhere;
@@ -425,6 +544,7 @@
     margin: 0;
 }
 .moonreader-destination button {
+    display: block;
     min-width: 0;
     max-width: 100%;
     height: auto;
@@ -705,10 +825,21 @@
     .moonreader-library {
         height: min(760px, 86vh);
     }
+    .moonreader-library-toolbar {
+        gap: 3px 6px;
+        margin: 0 0 10px;
+    }
+    .moonreader-library-toolbar .moonreader-source:not([hidden]) {
+        margin-right: auto;
+    }
+    .moonreader-library-toolbar .moonreader-source:not([hidden]) + .moonreader-meta {
+        order: 1;
+        flex-basis: 100%;
+    }
     .moonreader-workspace {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
         grid-template-rows: auto minmax(0, 1fr);
-        min-height: 250px;
+        min-height: 0;
     }
     .moonreader-library .moonreader-switch-book {
         display: block;
@@ -716,10 +847,18 @@
         overflow: hidden;
         text-overflow: ellipsis;
         text-align: left;
+        white-space: nowrap;
     }
     .moonreader-workspace[data-picker="closed"] .moonreader-sidebar,
-    .moonreader-workspace[data-picker="open"] .moonreader-reading {
+    .moonreader-workspace[data-picker="open"]:not([data-empty="true"]) .moonreader-reading,
+    .moonreader-workspace[data-picker="open"] + .moonreader-footer,
+    .moonreader-search kbd {
         display: none;
+    }
+    .moonreader-no-results:not([hidden]) {
+        display: block;
+        text-align: center;
+        margin-top: 24px;
     }
     .moonreader-workspace .moonreader-sidebar {
         min-height: 0;
@@ -727,13 +866,36 @@
         border-bottom: 1px solid var(--background-modifier-border);
     }
     .moonreader-preview-toolbar {
-        padding: 12px 16px 8px;
+        padding: 10px 12px;
+    }
+    .moonreader-book-title {
+        display: none;
+    }
+    .moonreader-preview-range {
+        gap: 4px 6px;
+    }
+    .moonreader-preview-range button {
+        padding: 3px 5px;
+    }
+    .moonreader-preview-controls label > span {
+        display: none;
+    }
+    .moonreader-preview-controls label {
+        flex: 1 1 120px;
+    }
+    .moonreader-preview-controls select {
+        min-width: 0;
+        font-size: var(--font-ui-small);
+        text-overflow: ellipsis;
+    }
+    .moonreader-preview-controls > button {
+        padding: 3px 4px;
+    }
+    .moonreader-template-details {
+        padding: 8px;
     }
     .moonreader-reading-body {
         padding: 12px 16px 16px;
-    }
-    .moonreader-import-actions {
-        flex-wrap: wrap;
     }
     .moonreader-destination {
         flex-basis: 100%;
@@ -761,5 +923,26 @@
     .moonreader-settings input[type="text"],
     .moonreader-settings input[type="password"] {
         width: 100%;
+    }
+}
+.moonreader-workspace[data-empty="true"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+}
+.moonreader-workspace[data-empty="true"] .moonreader-sidebar,
+.moonreader-workspace[data-empty="true"] .moonreader-switch-book,
+.moonreader-workspace[data-empty="true"] + .moonreader-footer {
+    display: none;
+}
+@media (max-height: 600px) {
+    .moonreader-library .modal-content {
+        overflow-y: auto;
+    }
+    .moonreader-workspace {
+        min-height: 280px;
+    }
+    .moonreader-preview-toolbar {
+        max-height: 60%;
+        overflow-y: auto;
     }
 }

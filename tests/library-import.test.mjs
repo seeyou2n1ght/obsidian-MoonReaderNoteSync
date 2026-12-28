@@ -15,11 +15,61 @@ test('library defaults to cursor insertion; closing does not write; overwrite re
     assert.equal(button(modal.modalEl, 'Replace all 1 note').disabled, true);
     button(modal.modalEl, 'Replace all 1 note').click();
     assert.equal(h.state.writes, 0);
+    await until(() => !button(modal.modalEl, 'Confirm replacement').disabled);
     button(modal.modalEl, 'Confirm replacement').click();
     await until(() => h.state.writes === 1);
     assert.ok(h.files.get(h.target).startsWith('---\ntitle: test\n---\n'));
     assert.ok(!h.files.get(h.target).includes('Original body.'));
     assert.notEqual(h.files.get(h.target), before);
+});
+
+test('replacement refuses a renamed file or a concurrent edit and requires fresh confirmation', async t => {
+    for (const changeTarget of ['rename', 'rename while waiting', 'edit']) {
+        const h = await harness(t), modal = await openImport(h);
+        chooseMode(h, modal, 'overwrite');
+        const confirm = button(modal.modalEl, 'Confirm replacement');
+        await until(() => !confirm.disabled);
+        const original = h.files.get(h.target);
+        if (changeTarget === 'rename') {
+            h.target.path = 'Renamed.md';
+            h.state.beforeWrite = () => assert.fail('Do not start processing a different path');
+        } else if (changeTarget === 'rename while waiting') h.state.beforeWrite = () => { h.target.path = 'Moved.md'; };
+        else h.state.beforeWrite = () => h.files.set(h.target, original + 'Concurrent edit.');
+        confirm.click();
+        await until(() => /changed|moved/i.test(modal.contentEl.querySelector('.moonreader-status').textContent));
+        assert.equal(h.state.writes, 0);
+        assert.equal(h.plugin.sessionImports.size, 0);
+        assert.equal(h.files.get(h.target), changeTarget === 'edit' ? original + 'Concurrent edit.' : original);
+        assert.equal(confirm.disabled, true);
+        h.state.beforeWrite = null;
+        button(modal.modalEl, 'Cancel').click();
+        chooseMode(h, modal, 'overwrite');
+        assert.ok(modal.contentEl.querySelector('.moonreader-confirmation').textContent.includes(h.target.path));
+        await until(() => !button(modal.modalEl, 'Confirm replacement').disabled);
+        button(modal.modalEl, 'Confirm replacement').click();
+        await until(() => h.state.writes === 1);
+        assert.match(h.files.get(h.target), /Highlight/);
+    }
+});
+
+test('cancelled and failed snapshot reads cannot enable a later replacement', async t => {
+    const h = await harness(t), modal = await openImport(h);
+    const first = deferred(), second = deferred();
+    h.app.vault.read = () => first.promise;
+    chooseMode(h, modal, 'overwrite');
+    assert.equal(button(modal.modalEl, 'Confirm replacement').disabled, true);
+    button(modal.modalEl, 'Cancel').click();
+    h.app.vault.read = async () => { await second.promise; throw new Error('Read failed'); };
+    chooseMode(h, modal, 'overwrite');
+    const confirm = button(modal.modalEl, 'Confirm replacement');
+    first.resolve(h.files.get(h.target));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(confirm.disabled, true);
+    second.resolve();
+    await until(() => /cannot read/i.test(modal.contentEl.querySelector('.moonreader-status').textContent));
+    assert.equal(confirm.disabled, true);
+    confirm.click();
+    assert.equal(h.state.writes, 0);
 });
 
 test('import double click commits once; failed write retains target and mode; success closes with a notice', async t => {
@@ -37,7 +87,7 @@ test('import double click commits once; failed write retains target and mode; su
     gate.resolve(); await until(() => h.state.writes === 1);
     assert.equal(h.files.get(h.target).split('Highlight').length - 1, 1);
     assert.equal(modal.modalEl.isConnected, false);
-    assert.match(h.document.querySelector('.notice').textContent, /1 notes written to Target.md/);
+    assert.match(h.document.querySelector('.notice').textContent, /1 note written to Target.md/);
 });
 
 test('no active note requires a target; stale cursor is refused with an append recovery action', async t => {
@@ -46,9 +96,13 @@ test('no active note requires a target; stale cursor is refused with an append r
     assert.equal(h.state.writes, 0);
     button(empty.modalEl, 'Choose note').click();
     const picker = [...h.document.querySelectorAll('[role=dialog]')].at(-1);
+    const choices = picker.querySelectorAll('[tabindex="0"]');
+    assert.match(choices[0].textContent, /Target.md/);
+    assert.match(choices[1].textContent, /Create note: Synthetic book.*Vault root/);
     picker.querySelector('input').dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     assert.equal(h.state.writes, 0);
     await until(() => !button(empty.modalEl, 'Append all 1 note').disabled);
+    assert.equal(h.document.activeElement, button(empty.modalEl, 'Append all 1 note'));
     button(empty.modalEl, 'Append all 1 note').click(); await until(() => h.state.writes === 1);
     const stale = await openImport(h);
     h.files.set(h.target, h.files.get(h.target) + 'Concurrent edit.');
@@ -195,6 +249,151 @@ test('repeated imports require explicit confirmation and keyboard/cancel cannot 
     button(modal.modalEl, 'Append all 1 note').click(); button(modal.modalEl, 'Import again').click();
     await until(() => h.state.writes === 2);
     assert.equal(h.files.get(h.target).split('Highlight').length - 1, 2);
+});
+
+test('annotation scope uses sorted entries for preview, confirmation, write and notice', async t => {
+    const h = await harness(t), modal = await openImport(h);
+    const notes = ['six', ' ', 'four', 'three', ' <br> ', 'one'].map((note, i) =>
+        ({ ...book.notes[0], highlightText: String(6 - i), chapter: String(6 - i), note }));
+    h.plugin.cache.books = [{ ...book, notes }];
+    await h.plugin.updateSettings({ noteTemplate: '{highlightText}-{note}', noteOrder: 'chapter-asc' });
+    h.plugin.notify();
+    const root = modal.contentEl, scope = root.querySelector('.moonreader-scope');
+    const preview = root.querySelector('.moonreader-book-preview');
+    assert.equal(button(scope, 'All 6').getAttribute('aria-pressed'), 'true');
+    chooseMode(h, modal, 'append');
+    chooseMode(h, modal, 'overwrite');
+    await until(() => !button(root, 'Confirm replacement').disabled);
+    button(scope, 'Annotated 4').click();
+    assert.equal(root.querySelector('.moonreader-confirmation').hidden, true);
+    const submit = button(root, 'Append 4 annotated notes');
+    assert.equal(submit.disabled, true);
+    await until(() => !submit.disabled);
+    assert.equal(preview.textContent, '1-one3-three4-four');
+    assert.match(root.querySelector('.moonreader-preview-range').textContent, /Preview 3 \/ 4 notes/);
+    button(root, 'Preview all').click();
+    await until(() => preview.textContent === '1-one3-three4-four6-six');
+    chooseMode(h, modal, 'overwrite');
+    assert.match(root.querySelector('.moonreader-confirmation').textContent, /Annotated 4 notes.*Target.md/);
+    button(root, 'Cancel').click();
+    assert.equal(h.document.activeElement, submit);
+    submit.click();
+    await until(() => h.state.writes === 1);
+    assert.ok(h.files.get(h.target).endsWith('1-one\n\n3-three\n\n4-four\n\n6-six'));
+    assert.match(h.document.querySelector('.notice').textContent, /4 notes written to Target.md/);
+});
+
+test('same-book refresh never widens an empty annotation scope, switching books resets it', async t => {
+    const h = await harness(t), modal = await openImport(h);
+    const plain = { ...book.notes[0], note: '' };
+    const mixed = { ...book, notes: [plain, book.notes[0]] };
+    const other = { ...mixed, fileHref: 'other.an', bookName: 'Other' };
+    h.plugin.cache.books = [mixed, other]; h.plugin.notify();
+    const root = modal.contentEl;
+    button(root, 'Annotated 1').click();
+    h.plugin.cache.books = [{ ...mixed, notes: [plain] }, other]; h.plugin.notify();
+    await until(() => !root.querySelector('.moonreader-preview-status').textContent);
+    assert.equal(button(root, 'Annotated 0').getAttribute('aria-pressed'), 'true');
+    assert.equal(button(root, 'Insert 0 annotated notes').disabled, true);
+    assert.equal(root.querySelector('.moonreader-book-preview').textContent, '');
+    assert.match(root.textContent, /No annotations/);
+    modal.inputEl.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
+    assert.equal(h.state.writes, 0);
+    root.querySelector('[title="Other"][role="option"]').click();
+    assert.equal(button(root, 'All 2').getAttribute('aria-pressed'), 'true');
+    await until(() => !button(root, 'Insert all 2 notes').disabled);
+    modal.close();
+});
+
+test('search keeps rows, shows backup dates and handles keyboard navigation without a hidden write', async t => {
+    const h = await harness(t), modal = await openImport(h);
+    h.plugin.cache.books = [{ ...book, lastModified: '2026-02-02T12:00:00Z' }, { ...book, fileHref: 'b.an', bookName: 'Other', lastModified: 'invalid' }];
+    h.plugin.notify();
+    const root = modal.contentEl, workspace = root.querySelector('.moonreader-workspace');
+    const toggle = root.querySelector('.moonreader-switch-book');
+    Object.defineProperty(toggle, 'offsetWidth', { value: 260 });
+    const first = root.querySelector('[role=option]');
+    assert.match(first.querySelector('.moonreader-book-date').textContent, /Backup .*2026/);
+    assert.equal(root.querySelectorAll('.moonreader-book-date').length, 1);
+    const key = (el, key, options) => el.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key, ...options, bubbles: true, cancelable: true }));
+    key(toggle, 'f', { metaKey: true });
+    assert.equal(h.document.activeElement, modal.inputEl);
+    assert.equal(workspace.dataset.picker, 'open');
+    change(h, modal.inputEl, 'synthetic');
+    assert.equal(root.querySelector('[role=option]'), first);
+    key(modal.inputEl, 'Enter', { isComposing: true });
+    key(modal.inputEl, 'Escape', { isComposing: true });
+    assert.equal(modal.modalEl.isConnected, true);
+    assert.equal(workspace.dataset.picker, 'open');
+    key(modal.inputEl, 'Escape');
+    assert.equal(modal.inputEl.value, '');
+    assert.equal(root.querySelector('[role=option]'), first);
+    change(h, modal.inputEl, 'missing');
+    assert.equal(root.querySelector('.moonreader-no-results').hidden, false);
+    root.querySelector('[aria-label="Clear search"]').click();
+    assert.equal(modal.inputEl.value, '');
+    assert.equal(root.querySelectorAll('[role=option]').length, 2);
+    await until(() => !button(root, 'Insert all 1 note').disabled);
+    key(modal.inputEl, 'Enter', { ctrlKey: true });
+    assert.equal(workspace.dataset.picker, 'closed');
+    assert.equal(h.document.activeElement, button(root, 'Insert all 1 note'));
+    assert.equal(key(h.document.activeElement, 'Enter', { repeat: true }), false);
+    key(h.document.activeElement, 'Enter', { ctrlKey: true, repeat: true });
+    assert.equal(h.state.writes, 0);
+    key(toggle, 'f', { ctrlKey: true });
+    key(modal.inputEl, 'Escape');
+    assert.equal(h.document.activeElement, toggle);
+    assert.equal(modal.modalEl.isConnected, true);
+    modal.close();
+});
+
+test('library refresh button cancels pending checks and is disabled during cache commit', async t => {
+    const h = await harness(t), dav = await server(t);
+    await connected(h, dav);
+    const modal = await openImport(h), root = modal.contentEl;
+    const pending = deferred(); dav.state.beforeList = () => pending.promise;
+    button(root, 'Refresh').click();
+    await until(() => dav.state.requests.length === 1);
+    button(root, 'Cancel refresh').click();
+    await until(() => !h.plugin.syncing);
+    assert.match(root.querySelector('[role=status]').textContent, /Refresh cancelled.*local cache/);
+    assert.equal(root.querySelector('progress').hidden, true);
+    assert.equal(button(root, 'Insert all 1 note').disabled, false);
+    const commit = deferred(), storage = h.app.vault.adapter;
+    const write = storage.write.bind(storage);
+    storage.write = async (...args) => { await commit.promise; return write(...args); };
+    pending.resolve();
+    button(root, 'Refresh').click();
+    await until(() => h.plugin.syncing && !h.plugin.canCancelRefresh);
+    assert.equal(button(root, 'Saving…').disabled, true);
+    commit.resolve();
+    await until(() => !h.plugin.syncing);
+    assert.equal(h.plugin.libraryPhase, 'ready');
+    assert.equal(button(root, 'Refresh').disabled, false);
+    modal.close();
+});
+
+test('editing during a template save preserves the later draft and allows another save in both editors', async t => {
+    const h = await harness(t), modal = await openImport(h), tab = settings(h);
+    for (const [root, label, status, template] of [
+        [modal.contentEl, 'Save as default template', '.moonreader-template-status', '{highlightText}'],
+        [tab.containerEl, 'Save default template', '.moonreader-settings-template .moonreader-preference-feedback', '{note}']
+    ]) {
+        const editor = root.querySelector('textarea'), save = button(root, label), pending = deferred();
+        h.state.beforeSave = () => pending.promise;
+        change(h, editor, template); save.click();
+        assert.equal(save.disabled, true);
+        change(h, editor, 'Later ' + template);
+        pending.resolve();
+        await until(() => !save.disabled);
+        assert.equal(h.plugin.settings.noteTemplate, template);
+        assert.equal(editor.value, 'Later ' + template);
+        assert.match(root.querySelector(status).textContent, /unsaved/);
+        save.click(); await until(() => !save.disabled);
+        assert.equal(h.plugin.settings.noteTemplate, editor.value);
+        assert.match(root.querySelector(status).textContent, /template saved/);
+    }
+    tab.hide(); modal.close();
 });
 
 test('library sorts backups before limiting, searches all cached books and never changes cache order', async t => {
@@ -488,6 +687,26 @@ test('changing book with arrow keys preserves other rows and points to the selec
     assert.equal(modal.contentEl.querySelector('[aria-selected=true]'), rows[1]);
 });
 
+test('search and keyboard navigation reach all books across offscreen groups', async t => {
+    const h = await harness(t);
+    h.plugin.cache.books = Array.from({ length: 101 }, (_, i) => ({ ...book, fileHref: i + '.an', bookName: 'Book ' + i }));
+    h.plugin.openLibrary(false);
+    const modal = h.plugin.browser;
+    const key = key => modal.inputEl.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key, bubbles: true }));
+    const selected = () => modal.contentEl.querySelector('[aria-selected=true]');
+    key('ArrowUp');
+    const last = selected();
+    assert.equal(last.title, 'Book 100');
+    change(h, modal.inputEl, 'Book 100');
+    assert.equal(selected(), last);
+    change(h, modal.inputEl, '');
+    assert.equal(selected(), last);
+    assert.equal(modal.contentEl.querySelectorAll('[role=option]').length, 101);
+    key('ArrowDown');
+    assert.equal(selected().title, 'Book 0');
+    assert.equal(h.state.writes, 0);
+});
+
 test('compact picker keeps the query and selection while toggling between list and preview', async t => {
     const h = await harness(t), modal = await openImport(h);
     const workspace = modal.contentEl.querySelector('.moonreader-workspace');
@@ -595,7 +814,7 @@ test('target picker creates a new note, template draft tracks dirty/reset state,
     assert.match(h.files.get(created), /Note 5/);
 });
 
-test('target creation handles folder conflict, vault failure and busy writes; settings template updates sync cleanly', async t => {
+test('target creation handles folder conflict and vault failure; settings template updates sync cleanly', async t => {
     const h = await harness(t), modal = await openImport(h);
     const tab = settings(h);
     const settingsEditor = tab.containerEl.querySelector('textarea');
@@ -625,7 +844,6 @@ test('target creation handles folder conflict, vault failure and busy writes; se
     h.app.vault.getAbstractFileByPath = originalGet;
 
     // Failed vault.create keeps the previous target and surfaces a notice.
-    const originalCreate = h.app.vault.create;
     h.app.vault.create = async () => { throw new Error('disk full'); };
     modal.contentEl.querySelector('.moonreader-destination button').click();
     picker = [...h.document.querySelectorAll('[role=dialog]')].at(-1);
@@ -634,21 +852,43 @@ test('target creation handles folder conflict, vault failure and busy writes; se
     await until(() => [...h.document.querySelectorAll('.notice')].some(el => /Operation failed/i.test(el.textContent)));
     assert.equal(modal.contentEl.querySelector('.moonreader-destination button').textContent, 'Target.md');
 
-    // Pending create finishing while a write is busy cannot switch the target mid-write, and switchBook stays disabled.
+    assert.equal(modal.contentEl.querySelector('.moonreader-destination button').disabled, false);
+    assert.equal(button(modal.modalEl, 'Insert all 1 note').disabled, false);
+    assert.equal(h.state.writes, 0);
+    tab.hide();
+});
+
+test('creating a target blocks shortcuts, clicks and another picker until the new note is ready', async t => {
+    const h = await harness(t), modal = await openImport(h);
+    const originalCreate = h.app.vault.create, before = h.files.get(h.target);
     const createGate = deferred(), writeGate = deferred();
     h.app.vault.create = async (path, content) => { await createGate.promise; return originalCreate(path, content); };
     chooseMode(h, modal, 'append');
     h.state.beforeWrite = () => writeGate.promise;
-    modal.contentEl.querySelector('.moonreader-destination button').click();
-    picker = [...h.document.querySelectorAll('[role=dialog]')].at(-1);
+    const destination = modal.contentEl.querySelector('.moonreader-destination button');
+    const submit = button(modal.modalEl, 'Append all 1 note');
+    destination.click();
+    const picker = [...h.document.querySelectorAll('[role=dialog]')].at(-1);
     change(h, picker.querySelector('input'), 'Late Note');
     picker.querySelector('input').dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-    button(modal.modalEl, 'Append all 1 note').click();
+    assert.equal(submit.disabled, true);
+    assert.equal(destination.disabled, true);
+    assert.equal(modal.contentEl.querySelector('[aria-label="Import mode"]').disabled, true);
+    destination.click();
+    assert.equal(h.document.querySelectorAll('[role=dialog]').length, 1);
+    submit.click();
+    modal.inputEl.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
+    assert.equal(h.state.writes, 0);
     assert.equal(modal.contentEl.querySelector('.moonreader-switch-book').disabled, true);
     createGate.resolve();
-    await new Promise(resolve => setTimeout(resolve, 20));
-    assert.equal(modal.contentEl.querySelector('.moonreader-destination button').textContent, 'Target.md');
+    await until(() => destination.textContent === 'Late Note.md' && !submit.disabled);
+    const created = h.app.vault.getAbstractFileByPath('Late Note.md');
+    assert.equal(h.files.get(created), '');
+    submit.click();
+    assert.equal(modal.contentEl.querySelector('.moonreader-switch-book').disabled, true);
     writeGate.resolve();
     await until(() => !modal.modalEl.isConnected);
-    tab.hide();
+    assert.equal(h.files.get(h.target), before);
+    assert.match(h.files.get(created), /Highlight/);
+    assert.equal(h.state.writes, 1);
 });

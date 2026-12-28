@@ -47,7 +47,8 @@ test('a successful connection test does not hide a local cache replacement failu
 
 test('WebDAV parses namespaces and split propstats, but rejects malformed and inaccessible listings', async t => {
     const h = await harness(t), dav = await server(t), client = await connected(h, dav);
-    dav.state.body = xml(entry('/dav/中文%20书.an').replace('</d:response>', '<d:propstat><d:prop><d:getetag/></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat></d:response>'));
+    const optional = '<d:propstat><d:prop><d:getetag/></d:prop><d:status>HTTP/1.1 404 Not Found</d:status><d:error/></d:propstat>';
+    dav.state.body = xml(entry('/dav/中文%20书.an').replace('</d:response>', optional + '</d:response>'));
     assert.ok((await client.getFiles())[0].href.endsWith('/dav/%E4%B8%AD%E6%96%87%20%E4%B9%A6.an'));
     for (const body of ['<broken', '<html/>', xml(entry().replace('200 OK', '403 Forbidden'))]) {
         dav.state.body = body; await assert.rejects(client.getFiles());
@@ -63,6 +64,40 @@ test('successful-looking non-DAV XML must not erase the existing cache', async t
     dav.state.body = '<multistatus xmlns="https://not-webdav.test"/>';
     await h.plugin.refresh();
     assert.equal(JSON.stringify(h.plugin.cache), before);
+});
+
+test('a failed 207 listing preserves the complete cache and check time until a successful retry', async t => {
+    const h = await harness(t), dav = await server(t);
+    await connected(h, dav);
+    await h.plugin.refresh();
+    await h.plugin.refresh();
+    const before = h.plugin.cache, checked = h.plugin.lastChecked;
+    const path = join(h.vault, h.plugin.cachePath(before.source));
+    const cache = await fs.readFile(path), marker = await fs.readFile(path + '.check');
+    const failure = '<d:error><d:responsedescription>Listing incomplete</d:responsedescription></d:error>';
+    const denied = '<d:status>HTTP/1.1 403 Forbidden</d:status>';
+    for (const body of [
+        failure, denied, entry('partial.an') + failure,
+        entry('partial.an').replace('</d:response>', denied + '</d:response>'),
+        entry('partial.an').replace('</d:response>', failure + '</d:response>'),
+        'Listing unavailable', entry('   '), entry().replace('200 OK', '503 Expected 200 OK')
+    ]) {
+        dav.state.body = xml(body);
+        await h.plugin.refresh();
+        assert.equal(h.plugin.libraryPhase, 'error', body);
+        assert.equal(h.plugin.syncing, false);
+        assert.equal(h.plugin.cache, before);
+        assert.equal(h.plugin.lastChecked, checked);
+        assert.deepEqual(await fs.readFile(path), cache);
+        assert.deepEqual(await fs.readFile(path + '.check'), marker);
+    }
+    assert.equal(dav.state.requests.filter(r => r.method === 'GET').length, 1);
+    dav.state.body = xml('<x:error xmlns:x="urn:extension"/>' + entry('/dav/', '<d:resourcetype><d:collection/></d:resourcetype>'));
+    await h.plugin.refresh();
+    assert.equal(h.plugin.libraryPhase, 'ready');
+    assert.match(h.plugin.librarySummary, /1 book removed/);
+    await h.plugin.loadCache();
+    assert.deepEqual(h.plugin.cache.books, []);
 });
 
 test('duplicate WebDAV responses must not duplicate books', async t => {
@@ -147,7 +182,7 @@ test('failed warmup retains cached notes, manual retry updates status and a chan
     await h.plugin.saveConnection(other.url, 'reader', 'synthetic-test-password', () => true, 'moonreader-test');
     other.state.getStatus = 500;
     h.plugin.openLibrary(); await until(() => !h.plugin.syncing);
-    assert.match(modal.querySelector('.moonreader-library-toolbar').textContent, /1 book updates failed/);
+    assert.match(modal.querySelector('.moonreader-library-toolbar').textContent, /1 book update failed/);
     other.state.getStatus = 200; button(modal, 'Retry').click(); await until(() => !h.plugin.syncing);
     assert.ok(modal.querySelector('[data-phase=ready]'));
     assert.equal(h.plugin.cache.books[0].notes[0].highlightText, 'Highlight');
@@ -224,6 +259,100 @@ test('refresh listing and download timeouts retain notes, release the lock and i
     }
 });
 
+test('cancelling a listing or download preserves the last check and ignores late results after retry', async t => {
+    for (const method of ['PROPFIND', 'GET']) {
+        const h = await harness(t), dav = await server(t);
+        await connected(h, dav);
+        const plugin = h.plugin;
+        assert.equal(plugin.canCancelRefresh, false);
+        await plugin.refresh();
+        await plugin.refresh();
+        const before = plugin.cache, checked = plugin.lastChecked;
+        const path = join(h.vault, plugin.cachePath(before.source));
+        const cache = await fs.readFile(path), marker = await fs.readFile(path + '.check');
+        const pending = deferred(), request = h.host.requestUrl;
+        dav.state.body = xml(Array.from({ length: 8 }, (_, i) => entry('pending-' + i + '.an')).join(''));
+        let held = 0;
+        h.host.requestUrl = options => {
+            if (options.method !== method) return request(options);
+            held++;
+            return pending.promise;
+        };
+        const refresh = plugin.refresh();
+        await until(() => held > 0);
+        const started = held;
+        if (method === 'GET') assert.ok(started < 8);
+        assert.equal(plugin.canCancelRefresh, true);
+        plugin.cancelRefresh();
+        assert.equal(plugin.canCancelRefresh, false);
+        plugin.cancelRefresh();
+        await until(() => !plugin.syncing);
+        await refresh;
+        assert.equal(held, started, 'queued downloads must not start after cancellation');
+        assert.equal(plugin.libraryPhase, 'cancelled');
+        assert.match(plugin.librarySummary, /cancelled/i);
+        assert.equal(plugin.checkProgress, null);
+        assert.equal(plugin.cache, before);
+        assert.equal(plugin.lastChecked, checked);
+        assert.deepEqual(await fs.readFile(path), cache);
+        assert.deepEqual(await fs.readFile(path + '.check'), marker);
+        plugin.openLibrary();
+        assert.equal(plugin.syncing, false);
+        h.host.requestUrl = request;
+        dav.state.body = xml(entry('retry.an'));
+        await plugin.refresh();
+        assert.equal(plugin.libraryPhase, 'ready');
+        assert.equal(plugin.canCancelRefresh, false);
+        const committed = plugin.cache, status = plugin.status;
+        assert.ok(committed.books[0].fileHref.endsWith('/retry.an'));
+        pending.resolve({ status: 207, text: xml(''), arrayBuffer: new ArrayBuffer(0) });
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(plugin.cache, committed);
+        assert.equal(plugin.status, status);
+        assert.deepEqual(JSON.parse(await fs.readFile(path, 'utf8')), committed);
+    }
+});
+
+test('refresh can be cancelled before but not during a cache or check-time write', async t => {
+    const h = await harness(t), dav = await server(t);
+    await connected(h, dav);
+    const plugin = h.plugin, storage = h.app.vault.adapter;
+    await plugin.refresh();
+    const checked = plugin.lastChecked, file = plugin.cachePath(plugin.cache.source);
+    const exists = storage.exists.bind(storage), gate = deferred();
+    let checking = false;
+    storage.exists = async path => {
+        if (path === file) { checking = true; await gate.promise; }
+        return exists(path);
+    };
+    const pending = plugin.refresh();
+    await until(() => checking);
+    plugin.cancelRefresh();
+    gate.resolve();
+    await pending;
+    assert.equal(plugin.libraryPhase, 'cancelled');
+    assert.equal(plugin.lastChecked, checked);
+    assert.equal(await exists(file + '.check'), false);
+    storage.exists = exists;
+    const write = storage.write.bind(storage);
+    const events = [];
+    plugin.listeners.add(() => events.push([plugin.syncing, plugin.canCancelRefresh]));
+    storage.write = async (path, text) => {
+        assert.deepEqual(events.at(-1), [true, false]);
+        plugin.cancelRefresh();
+        await write(path, text);
+    };
+    await plugin.refresh();
+    assert.equal(plugin.libraryPhase, 'ready');
+    assert.equal(await exists(file + '.check'), true);
+    dav.state.body = xml(entry('commit.an'));
+    await plugin.refresh();
+    assert.equal(plugin.libraryPhase, 'ready');
+    assert.ok(plugin.cache.books[0].fileHref.endsWith('/commit.an'));
+    await plugin.loadCache();
+    assert.ok(plugin.cache.books[0].fileHref.endsWith('/commit.an'));
+});
+
 test('unchanged refresh writes only freshness metadata and restores it across cache loads', async t => {
     const h = await harness(t), dav = await server(t);
     await connected(h, dav); await h.plugin.refresh();
@@ -251,7 +380,7 @@ test('unchanged refresh writes only freshness metadata and restores it across ca
     assert.deepEqual(h.plugin.cache.books, books);
     dav.state.body = xml('');
     await h.plugin.refresh();
-    assert.match(h.plugin.librarySummary, /1 books removed/);
+    assert.match(h.plugin.librarySummary, /1 book removed/);
     await h.plugin.loadCache();
     assert.equal(h.plugin.lastChecked, h.plugin.cache.checkedAt);
 });

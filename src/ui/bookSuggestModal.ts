@@ -6,12 +6,36 @@ import { ImportPanel } from './importPanel';
 import { t, errorMessage } from '../i18n';
 
 const titleCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+// Match the offscreen block size in styles.css. All options stay available to the keyboard.
+const BOOKS_PER_GROUP = 40;
+
+function bookIndex(books: BookItem[], byTitle: boolean, direction: number) {
+    return books.map(book => ({
+        book, search: book.bookName.toLocaleLowerCase(), modified: Date.parse(book.lastModified || '')
+    })).sort((a, b) => {
+        if (!byTitle) {
+            const missing = Number.isNaN(a.modified), otherMissing = Number.isNaN(b.modified);
+            if (missing !== otherMissing) return missing ? 1 : -1;
+            if (!missing && a.modified !== b.modified) return (a.modified - b.modified) * direction;
+        }
+        const title = titleCollator.compare(a.book.bookName, b.book.bookName) || a.book.fileHref.localeCompare(b.book.fileHref);
+        return byTitle ? title * direction : title;
+    });
+}
 
 export class BookSuggestModal extends Modal {
     inputEl!: HTMLInputElement;
     private owner = new Component();
     private panel!: ImportPanel;
     private list!: HTMLElement;
+    private clearSearch!: ButtonComponent;
+    private noResults!: HTMLElement;
+    private index: ReturnType<typeof bookIndex> = [];
+    private rows = new Map<BookItem, HTMLButtonElement>();
+    private readonly date = new Intl.DateTimeFormat(t('zh-CN', 'en'), { year: 'numeric', month: 'short', day: 'numeric' });
+    private readonly backupLabel = t('备份 ', 'Backup ');
+    private readonly singleNote = t(' 条笔记', ' note');
+    private readonly multipleNotes = t(' 条笔记', ' notes');
     private workspace!: HTMLElement;
     private switchBook!: ButtonComponent;
     private failureDetails!: ButtonComponent;
@@ -55,7 +79,8 @@ export class BookSuggestModal extends Modal {
         this.failureDetails.buttonEl.setAttribute('aria-expanded', 'false');
         this.sourceDetails.addEventListener('toggle', () => this.failureDetails.buttonEl.setAttribute('aria-expanded', String(this.sourceDetails.open)));
         this.refreshButton = new ButtonComponent(toolbar).onClick(() => {
-            if (!this.plugin.configured() || this.plugin.libraryPhase === 'auth') this.plugin.openConnectionSettings();
+            if (this.plugin.syncing) this.plugin.cancelRefresh();
+            else if (!this.plugin.configured() || this.plugin.libraryPhase === 'auth') this.plugin.openConnectionSettings();
             else void this.plugin.refresh();
         });
         this.settingsButton = new ButtonComponent(toolbar).setButtonText(t('设置', 'Settings')).setTooltip(t('连接设置', 'Connection settings')).onClick(() => this.plugin.openConnectionSettings());
@@ -63,18 +88,27 @@ export class BookSuggestModal extends Modal {
         const workspace = this.contentEl.createDiv({ cls: 'moonreader-workspace' });
         this.workspace = workspace;
         this.switchBook = new ButtonComponent(workspace).onClick(() => {
-            const open = workspace.dataset.picker !== 'open';
+            const open = !this.selected || workspace.dataset.picker !== 'open';
             this.setPicker(open);
             if (open) this.inputEl.focus();
         });
         this.switchBook.buttonEl.addClass('moonreader-switch-book');
         const sidebar = workspace.createDiv({ cls: 'moonreader-sidebar' });
-        this.inputEl = sidebar.createEl('input', { attr: { type: 'search', placeholder: t('搜索书籍…', 'Search books…'), 'aria-label': t('搜索书籍', 'Search books') } });
+        const search = sidebar.createDiv({ cls: 'moonreader-search' });
+        this.inputEl = search.createEl('input', { attr: {
+            type: 'search', placeholder: t('搜索书籍…', 'Search books…'),
+            'aria-label': t('搜索书籍', 'Search books'), 'aria-keyshortcuts': 'Control+F Meta+F'
+        } });
+        this.clearSearch = new ButtonComponent(search).setButtonText('×').setTooltip(t('清空搜索', 'Clear search')).onClick(() => this.resetSearch());
+        search.createEl('kbd', { text: 'Ctrl / ⌘ F', attr: { 'aria-hidden': 'true' } });
         const order = sidebar.createDiv({ cls: 'moonreader-list-order' });
         this.listCount = order.createDiv({ cls: 'moonreader-meta', attr: { role: 'status', 'aria-live': 'polite' } });
         this.bookOrder = new ButtonComponent(order).setTooltip(t('书籍排序', 'Book order')).onClick(() => this.openOrderMenu());
         this.bookOrder.buttonEl.setAttribute('aria-haspopup', 'menu');
         this.list = sidebar.createDiv({ cls: 'moonreader-book-list', attr: { role: 'listbox', 'aria-label': t('书籍', 'Books') } });
+        this.list.id = 'moonreader-book-list';
+        this.inputEl.setAttribute('aria-controls', this.list.id);
+        this.noResults = sidebar.createDiv({ cls: 'moonreader-no-results moonreader-meta', text: t('找不到书籍，试试其他关键词。', 'No matches. Try a different search.') });
         const right = workspace.createDiv({ cls: 'moonreader-reading' });
         this.reading = right.createDiv({ cls: 'moonreader-reading-panel' });
         this.empty = right.createDiv({ cls: 'moonreader-empty' });
@@ -96,24 +130,42 @@ export class BookSuggestModal extends Modal {
             }
         });
         this.modalEl.addEventListener('keydown', event => {
+            if (event.isComposing) {
+                if (event.key === 'Escape') event.stopImmediatePropagation();
+                return;
+            }
+            const editor = (event.target as HTMLElement)?.tagName === 'TEXTAREA';
+            if (!editor && event.key === 'Enter' && event.repeat) {
+                event.preventDefault(); event.stopPropagation(); return;
+            }
+            const inSearch = event.target === this.inputEl || this.list.contains(event.target as Node);
             if (event.key === 'Escape') {
-                if (this.sourceDetails.open) {
+                if (this.sourceDetails.open) this.sourceDetails.open = false;
+                else if (!this.panel.busy && inSearch && this.inputEl.value) this.resetSearch();
+                else if (this.pickerVisible && this.selected) { this.setPicker(false); this.switchBook.buttonEl.focus(); }
+                else if (!this.panel.busy && !this.panel.dismissSecondary()) return;
+                event.preventDefault(); event.stopImmediatePropagation(); return;
+            }
+            if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey) {
+                if (editor) return;
+                if (event.key.toLowerCase() === 'f' && this.index.length && !this.panel.busy) {
+                    event.preventDefault(); event.stopPropagation();
                     this.sourceDetails.open = false;
-                    event.preventDefault(); event.stopImmediatePropagation(); return;
+                    this.setPicker(true); this.inputEl.focus(); this.inputEl.select();
+                } else if (event.key === 'Enter') {
+                    event.preventDefault(); event.stopPropagation();
+                    if (this.panel.busy || !this.selected) return;
+                    if (this.pickerVisible) { this.setPicker(false); this.panel.focusPrimary(); }
+                    else this.panel.activatePrimary();
                 }
-                if (this.panel.busy || this.panel.dismissSecondary()) {
-                    event.preventDefault(); event.stopImmediatePropagation(); return;
-                }
+                return;
             }
-            if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
-                const target = event.target as { tagName?: string } | null;
-                if (target?.tagName === 'TEXTAREA') return;
-                event.preventDefault(); event.stopPropagation(); void this.panel.submit(); return;
-            }
-            if (event.target === this.inputEl || this.list.contains(event.target as Node)) {
+            if (inSearch && !this.panel.busy) {
                 if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
                     event.preventDefault(); this.moveSelection(event.key === 'ArrowDown' ? 1 : -1);
-                } else if (event.key === 'Enter' && this.selected) { event.preventDefault(); this.setPicker(false); this.panel.focusPrimary(); }
+                } else if (event.key === 'Enter' && this.selected) {
+                    event.preventDefault(); this.setPicker(false); this.panel.focusPrimary();
+                }
             }
         }, true);
         let books = this.plugin.cache.books;
@@ -125,7 +177,6 @@ export class BookSuggestModal extends Modal {
         const update = this.updateLibrary = () => {
             this.updateConnectionBar();
             this.updateOrderButton();
-            this.refreshButton.setDisabled(this.plugin.syncing || this.plugin.connectionSaving || this.panel.busy);
             if (this.panel.busy) return;
             const cacheChanged = books !== this.plugin.cache.books;
             if (noteTemplate !== this.plugin.settings.noteTemplate) {
@@ -135,6 +186,7 @@ export class BookSuggestModal extends Modal {
             if (cacheChanged || limit !== this.plugin.settings.bookListLimit || sort !== this.plugin.settings.bookListSort || direction !== this.plugin.settings.bookListDirection) {
                 books = this.plugin.cache.books; limit = this.plugin.settings.bookListLimit;
                 sort = this.plugin.settings.bookListSort; direction = this.plugin.settings.bookListDirection;
+                this.rebuildIndex();
                 this.renderBooks(true, cacheChanged);
             } else if (noteOrder !== this.plugin.settings.noteOrder) {
                 this.panel.setBook(this.shownBooks.find(book => book.fileHref === this.selected) || null, true);
@@ -143,11 +195,20 @@ export class BookSuggestModal extends Modal {
         };
         this.plugin.listeners.add(update);
         this.unsubscribe = () => this.plugin.listeners.delete(update);
-        this.renderBooks(); update(); this.focusLibrary();
+        this.rebuildIndex(); this.renderBooks(); update(); this.focusLibrary();
     }
     focusLibrary() {
-        if (this.switchBook.buttonEl.offsetWidth && this.workspace.dataset.picker !== 'open') this.switchBook.buttonEl.focus();
+        if (!this.index.length) this.refreshButton.buttonEl.focus();
+        else if (this.switchBook.buttonEl.offsetWidth && this.workspace.dataset.picker !== 'open') this.switchBook.buttonEl.focus();
         else this.inputEl.focus();
+    }
+    private get pickerVisible() { return this.workspace.dataset.picker === 'open' && this.switchBook.buttonEl.offsetWidth > 0; }
+    private resetSearch() {
+        if (this.panel.busy) return;
+        this.inputEl.value = '';
+        this.needsSelection = false;
+        this.renderBooks();
+        this.inputEl.focus();
     }
     private setPicker(open: boolean) {
         this.workspace.dataset.picker = open ? 'open' : 'closed';
@@ -168,18 +229,22 @@ export class BookSuggestModal extends Modal {
         let action = t('刷新', 'Refresh');
         if (!configured && !settings.secretId) action = t('连接备份', 'Connect backup');
         else if (setup) action = t('检查凭据', 'Check credentials');
-        else if (syncing) action = t('检查中', 'Checking');
+        else if (syncing) action = this.plugin.canCancelRefresh ? t('取消刷新', 'Cancel refresh') : t('正在保存…', 'Saving…');
         else if (retry) action = t('重试', 'Retry');
         this.refreshButton.setButtonText(action);
-        this.refreshButton.setTooltip(setup || retry ? action : t('刷新书库', 'Refresh library'));
+        this.refreshButton.setTooltip(setup || retry || syncing ? action : t('刷新书库', 'Refresh library'));
+        this.refreshButton.buttonEl.dataset.setup = String(setup);
+        this.updateRefreshAvailability();
         this.settingsButton.buttonEl.hidden = setup;
         const today = Number.isFinite(last.getTime()) && last.toDateString() === new Date().toDateString();
         const shortTime = today ? t('今天 ', 'Today ') + last.toLocaleTimeString(t('zh-CN', 'en'), { hour: '2-digit', minute: '2-digit' }) + t(' 已检查', ' · Checked') : checked;
         let summary = shortTime;
         if (!configured) summary = settings.secretId ? t('保存的凭据不可用', 'Saved credential unavailable') : t('尚未连接阅读备份', 'Backup not configured');
+        else if (syncing && !this.plugin.canCancelRefresh) summary = t('正在保存书库…', 'Saving library…');
         else if (syncing) summary = checkProgress && checkProgress.total ? t('正在检查书籍 ', 'Checking books ') + checkProgress.done + ' / ' + checkProgress.total :
             cache.books.length ? t('正在检查更新…', 'Checking for updates…') : t('正在获取书籍…', 'Fetching books…');
         else if (phase === 'ready' || phase === 'partial') summary = shortTime + ' · ' + this.plugin.librarySummary;
+        else if (phase === 'cancelled') summary = this.plugin.librarySummary + (cache.books.length ? t(' · 显示本地缓存', ' · Showing local cache') : '');
         else if (phase === 'auth' || phase === 'error') summary = (phase === 'auth' ? t('认证或访问权限异常', 'Authentication or access denied') : this.plugin.librarySummary) +
             (cache.books.length ? t(' · 显示本地缓存', ' · Showing local cache') + ' · ' + checked : '');
         this.status.dataset.phase = !configured ? 'setup' : phase;
@@ -193,6 +258,9 @@ export class BookSuggestModal extends Modal {
         if (checkProgress?.total) { this.progress.max = checkProgress.total; this.progress.value = checkProgress.done; }
         else this.progress.removeAttribute('value');
         if (!cache.books.length) this.renderEmpty(false);
+    }
+    private updateRefreshAvailability() {
+        this.refreshButton.setDisabled(this.panel.busy || this.plugin.connectionSaving || (this.plugin.syncing && !this.plugin.canCancelRefresh));
     }
     private updateOrderButton() {
         this.bookOrder.setButtonText((this.plugin.settings.bookListSort === 'title' ? t('书名', 'Title') : t('修改时间', 'Modified')) + (this.plugin.settings.bookListDirection === 'asc' ? ' ↑' : ' ↓'));
@@ -218,47 +286,62 @@ export class BookSuggestModal extends Modal {
         }
         const rect = this.bookOrder.buttonEl.getBoundingClientRect(); menu.showAtPosition({ x: rect.left, y: rect.bottom });
     }
+    private rebuildIndex() {
+        const { bookListSort, bookListDirection } = this.plugin.settings;
+        this.index = bookIndex(this.plugin.cache.books, bookListSort === 'title', bookListDirection === 'asc' ? 1 : -1);
+        this.rows.clear();
+        this.workspace.dataset.empty = String(!this.index.length);
+    }
+    private appendBookRow(group: HTMLElement, book: BookItem, modified: number) {
+        const existing = this.rows.get(book);
+        if (existing) { group.appendChild(existing); return; }
+        const row = group.createEl('button', { cls: 'moonreader-book-item', attr: {
+            type: 'button', role: 'option', 'aria-selected': 'false', tabindex: '-1',
+            title: book.bookName, id: 'moonreader-book-' + this.rows.size
+        } });
+        row.createSpan({ text: book.bookName });
+        row.createEl('small', { text: String(book.notes.length), cls: 'moonreader-count', attr: {
+            'aria-label': book.notes.length + (book.notes.length === 1 ? this.singleNote : this.multipleNotes)
+        } });
+        if (Number.isFinite(modified)) row.createEl('small', {
+            cls: 'moonreader-book-date', text: this.backupLabel + this.date.format(modified), attr: { title: book.lastModified || '' }
+        });
+        if (book.syncError) row.createSpan({ cls: 'moonreader-book-error', text: '!', attr: { 'aria-label': book.syncError, title: book.syncError } });
+        row.addEventListener('click', () => {
+            if (this.panel.busy) return;
+            this.selectBook(book, row);
+            this.setPicker(false);
+            if (this.switchBook.buttonEl.offsetWidth) this.switchBook.buttonEl.focus();
+        });
+        this.rows.set(book, row);
+    }
     private renderBooks(preserveFeedback = false, cacheChanged = false) {
         if (this.panel.busy || this.disposed) return;
         const query = this.inputEl.value.trim().toLocaleLowerCase();
-        const matched = this.plugin.cache.books.filter(book => book.bookName.toLocaleLowerCase().includes(query));
-        const titleOrder = (a: BookItem, b: BookItem) => titleCollator.compare(a.bookName, b.bookName) || a.fileHref.localeCompare(b.fileHref);
-        const modified = (book: BookItem) => { const date = Date.parse(book.lastModified || ''); return Number.isFinite(date) ? date : -Infinity; };
-        matched.sort((a, b) => {
-            if (this.plugin.settings.bookListSort === 'title') return titleOrder(a, b) * (this.plugin.settings.bookListDirection === 'asc' ? 1 : -1);
-            const first = modified(a), second = modified(b);
-            if (first === second) return titleOrder(a, b);
-            if (first === -Infinity) return 1;
-            if (second === -Infinity) return -1;
-            return (first > second ? 1 : -1) * (this.plugin.settings.bookListDirection === 'asc' ? 1 : -1);
-        });
-        this.shownBooks = this.plugin.settings.bookListLimit > 0 ? matched.slice(0, this.plugin.settings.bookListLimit) : matched;
-        this.listCount.setText(this.shownBooks.length < matched.length ? t('显示 ', 'Showing ') + this.shownBooks.length + ' / ' + matched.length :
-            (query ? t('匹配 ', 'Matches: ') : '') + matched.length + t(' 本', ' books'));
+        const matched = query ? this.index.filter(item => item.search.includes(query)) : this.index;
+        const limit = this.plugin.settings.bookListLimit;
+        const visible = limit > 0 ? matched.slice(0, limit) : matched;
+        this.clearSearch.buttonEl.hidden = !this.inputEl.value;
+        this.noResults.hidden = !query || matched.length > 0;
+        this.listCount.setText(visible.length < matched.length ? t('显示 ', 'Showing ') + visible.length + ' / ' + matched.length :
+            (query ? t('匹配 ', 'Matches: ') : '') + matched.length + t(' 本', matched.length === 1 ? ' book' : ' books'));
+        const changed = !this.rows.size || visible.length !== this.shownBooks.length || visible.some(({ book }, i) => book !== this.shownBooks[i]);
+        const restoreListFocus = changed && this.list.contains(this.list.ownerDocument.activeElement);
+        if (changed) {
+            this.shownBooks = visible.map(item => item.book);
+            this.list.empty();
+            for (let i = 0; i < visible.length; i += BOOKS_PER_GROUP) {
+                const group = this.list.createDiv({ cls: 'moonreader-book-group', attr: { role: 'presentation' } });
+                for (const { book, modified } of visible.slice(i, i + BOOKS_PER_GROUP)) this.appendBookRow(group, book, modified);
+            }
+        }
         const retained = this.shownBooks.find(book => book.fileHref === this.selected);
         if (cacheChanged && this.selected && !retained) this.needsSelection = true;
         const book = retained || (this.needsSelection ? null : this.shownBooks[0]) || null;
-        const restoreListFocus = this.list.contains(this.list.ownerDocument.activeElement);
-        this.list.empty();
-        this.selectedRow = null;
-        for (const [index, candidate] of this.shownBooks.entries()) {
-            const row = this.list.createEl('button', { cls: 'moonreader-book-item', attr: {
-                type: 'button', role: 'option', 'aria-selected': 'false', tabindex: '-1', title: candidate.bookName,
-                id: 'moonreader-book-' + index
-            } });
-            row.createSpan({ text: candidate.bookName });
-            row.createEl('small', { text: String(candidate.notes.length), cls: 'moonreader-meta' });
-            if (candidate.syncError) row.createSpan({ cls: 'moonreader-book-error', text: '!', attr: { 'aria-label': candidate.syncError, title: candidate.syncError } });
-            row.addEventListener('click', () => { if (!this.panel.busy) {
-                this.selectBook(candidate, row);
-                this.setPicker(false);
-                if (this.switchBook.buttonEl.offsetWidth) this.switchBook.buttonEl.focus();
-            } });
-        }
-        this.inputEl.setAttribute('aria-controls', this.list.id ||= 'moonreader-book-list');
-        const row = book ? this.list.children[this.shownBooks.indexOf(book)] as HTMLButtonElement : null;
+        const row = book ? this.rows.get(book) || null : null;
         this.selectBook(book, row, preserveFeedback);
         if (restoreListFocus) (row || this.inputEl).focus();
+        if (changed && row) row.scrollIntoView?.({ block: 'nearest' });
     }
     private selectBook(book: BookItem | null, row: HTMLButtonElement | null, preserveFeedback = false) {
         if (this.selectedRow) {
@@ -269,6 +352,7 @@ export class BookSuggestModal extends Modal {
         const initial = this.selected === null;
         this.selected = book?.fileHref || null;
         this.switchBook.setButtonText(book ? t('切换书籍 · ', 'Switch book · ') + book.bookName + ' ▾' : t('选择书籍', 'Choose a book'));
+        this.switchBook.buttonEl.title = book?.bookName || '';
         if (!book) this.setPicker(true);
         else if (initial && this.workspace.dataset.picker === undefined) this.setPicker(false);
         if (row) {
@@ -309,7 +393,8 @@ export class BookSuggestModal extends Modal {
         if (this.panel.busy || !this.shownBooks.length) return;
         const index = this.shownBooks.findIndex(book => book.fileHref === this.selected);
         const next = index < 0 ? (delta > 0 ? 0 : this.shownBooks.length - 1) : (index + delta + this.shownBooks.length) % this.shownBooks.length;
-        const row = this.list.children[next] as HTMLButtonElement;
+        const row = this.rows.get(this.shownBooks[next]);
+        if (!row) return;
         const focusList = this.list.contains(this.list.ownerDocument.activeElement);
         this.selectBook(this.shownBooks[next], row);
         if (focusList) row.focus();
@@ -317,11 +402,12 @@ export class BookSuggestModal extends Modal {
     }
     private updateBusy() {
         this.inputEl.disabled = this.panel.busy;
+        this.clearSearch.setDisabled(this.panel.busy);
         this.switchBook.setDisabled(this.panel.busy);
         this.bookOrder.setDisabled(this.panel.busy || this.savingOrder);
         if (this.panel.busy) this.orderMenu?.hide();
         this.list.querySelectorAll<HTMLButtonElement>('button').forEach(el => el.disabled = this.panel.busy);
-        this.refreshButton.setDisabled(this.panel.busy || this.plugin.syncing || this.plugin.connectionSaving);
+        this.updateRefreshAvailability();
         this.settingsButton.setDisabled(this.panel.busy);
     }
     close() { if (this.panel?.busy) { this.closeRequested = true; return; } super.close(); }

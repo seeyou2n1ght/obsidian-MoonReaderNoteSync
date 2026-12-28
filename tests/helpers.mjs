@@ -62,6 +62,10 @@ export async function harness(t) {
         adapter: new FileSystemAdapter(vault),
         getMarkdownFiles: () => [...files.keys()],
         getAbstractFileByPath: path => [...files.keys()].find(f => f.path === path),
+        read: async file => {
+            if (!files.has(file)) throw new Error('File not found');
+            return files.get(file);
+        },
         create: async (path, content) => {
             if ([...files.keys()].some(f => f.path === path)) throw new Error('File already exists');
             const created = Object.assign(new host.TFile(), { path, basename: path.replace(/\.md$/i, '').split('/').pop() });

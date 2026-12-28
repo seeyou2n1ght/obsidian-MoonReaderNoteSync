@@ -66,13 +66,24 @@ export class WebDAVClient {
         const directChildren = (el: Element, name: string) =>
             Array.from(el.children).filter(child => child.namespaceURI === 'DAV:' && child.localName === name);
         const childText = (el: Element, name: string) => directChildren(el, name)[0]?.textContent || '';
+        const isOk = (status: string) => /^HTTP\/\d+(?:\.\d+)?\s+200(?:\s|$)/i.test(status.trim());
+        // Only direct failures invalidate the listing. Optional properties can have their own 404 propstat.
+        const assertComplete = (el: Element) => {
+            const unexpectedText = Array.from(el.childNodes).some(node =>
+                (node.nodeType === node.TEXT_NODE || node.nodeType === node.CDATA_SECTION_NODE) && node.textContent?.trim());
+            if (unexpectedText || directChildren(el, 'error').length || directChildren(el, 'status').some(s => !isOk(s.textContent || ''))) {
+                throw new UserError(t('服务器未返回完整目录。旧缓存已保留，请重试。', 'The server returned an incomplete listing. Previous cache retained. Retry the refresh.'));
+            }
+        };
+        assertComplete(doc.documentElement);
         const files = new Map<string, WebDAVFile>();
         for (const res of Array.from(doc.documentElement.children).filter(el => el.localName === 'response')) {
             if (res.namespaceURI !== 'DAV:') throw new UserError(t('目录包含无法识别的文件响应。旧缓存已保留。', 'The listing contains an unrecognized file response. The previous cache is preserved.'));
-            const href = childText(res, 'href');
-            if (!href) throw new Error('Missing WebDAV href');
+            assertComplete(res);
+            const href = childText(res, 'href').trim();
+            if (!href) throw new UserError(t('目录中缺少文件地址。旧缓存已保留。', 'A file address is missing from the listing. Previous cache retained.'));
             const props = directChildren(res, 'propstat')
-                .filter(p => /\s200(?:\s|$)/.test(childText(p, 'status')))
+                .filter(p => isOk(childText(p, 'status')))
                 .flatMap(p => directChildren(p, 'prop'));
             if (!props.length) throw new UserError(t('部分文件元数据不可读。旧缓存已保留，请检查目录权限后重试。', 'Some file metadata is unavailable. The previous cache is preserved. Check folder permissions and retry.'));
             const property = (name: string) => props.map(p => childText(p, name)).find(Boolean) || '';

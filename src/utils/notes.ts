@@ -39,6 +39,11 @@ function decodeLineBreaks(text: string): string {
     return text.replace(/<BR>/gi, '\n');
 }
 
+// Match the template's {#note} condition, including backups with blank <BR> lines.
+export function hasAnnotation(note: MoonReaderNote): boolean {
+    return !!decodeLineBreaks(note.note).trim();
+}
+
 function insideInlineHtmlTag(beforeOnLine: string, afterOnLine: string): boolean {
     const openTag = beforeOnLine.match(/<([a-z][a-z0-9-]*)\b[^>]*>(?:(?!<\/\1>).)*$/i);
     if (!openTag) return false;
@@ -46,7 +51,9 @@ function insideInlineHtmlTag(beforeOnLine: string, afterOnLine: string): boolean
 }
 
 export function renderNotes(notes: MoonReaderNote[], template: string): string {
-    const rendered = notes.map(note => {
+    const chunks: string[] = [];
+    let needsSeparator = false;
+    for (const note of notes) {
         const fields: Record<string, string> = {
             id: note.id,
             bookName: note.bookName,
@@ -62,7 +69,7 @@ export function renderNotes(notes: MoonReaderNote[], template: string): string {
             (_, field: string, body: string) => fields[field].trim() ? body : ''
         );
         // One pass and a callback prevent $ replacement tokens and recursive substitution.
-        return expanded.replace(
+        const entry = expanded.replace(
             /\{(bookName|chapter|highlightText|note|color|timestamp|id)\}/g,
             (match: string, field: string, offset: number, source: string) => {
                 const escaped = escapeHtml(fields[field]);
@@ -77,13 +84,13 @@ export function renderNotes(notes: MoonReaderNote[], template: string): string {
                 return quotePrefix ? escaped.replace(/\n/g, '\n' + quotePrefix) : escaped;
             }
         );
-    });
-    let output = '';
-    for (const entry of rendered) {
-        if (output && entry && !/\r?\n$/.test(output) && !/^\r?\n/.test(entry)) output += '\n\n';
-        output += entry;
+        // Only adjacent non-empty entries matter. Never rescan the growing book.
+        if (!entry) continue;
+        if (needsSeparator && !/^\r?\n/.test(entry)) chunks.push('\n\n');
+        chunks.push(entry);
+        needsSeparator = !entry.endsWith('\n');
     }
-    return output;
+    return chunks.join('');
 }
 
 export function mergeNote(content: string, text: string, action: 'append' | 'overwrite'): string {

@@ -17,7 +17,7 @@ export default class MoonReaderSyncPlugin extends Plugin {
     private connectionToken: symbol | null = null;
     private blockedRefresh: { previous: string; message: string } | null = null;
     status = '';
-    libraryPhase: 'cached' | 'checking' | 'ready' | 'partial' | 'auth' | 'error' = 'cached';
+    libraryPhase: 'cached' | 'checking' | 'ready' | 'partial' | 'auth' | 'error' | 'cancelled' = 'cached';
     librarySummary = '';
     lastChecked = '';
     checkProgress: { done: number; total: number } | null = null;
@@ -32,6 +32,7 @@ export default class MoonReaderSyncPlugin extends Plugin {
     private browser: BookSuggestModal | null = null;
     private connectionModal: Modal | null = null;
     private refreshController: AbortController | null = null;
+    private savingCache = false;
     private disposed = false;
 
     async onload() {
@@ -255,6 +256,16 @@ export default class MoonReaderSyncPlugin extends Plugin {
         tab.renderConnection();
         modal.open();
     }
+    get canCancelRefresh(): boolean {
+        return this.syncing && !this.savingCache && !!this.refreshController && !this.refreshController.signal.aborted;
+    }
+    cancelRefresh(): void {
+        if (!this.canCancelRefresh) return;
+        this.refreshController?.abort();
+        this.libraryPhase = 'cancelled';
+        this.librarySummary = t('已取消刷新', 'Refresh cancelled');
+        this.status = t('已取消刷新，本地缓存未更改。可随时重试。', 'Refresh cancelled. Local cache unchanged. Retry at any time.');
+    }
     async refresh() {
         if (this.syncing) return;
         if (this.connectionSaving) {
@@ -275,7 +286,6 @@ export default class MoonReaderSyncPlugin extends Plugin {
         const controller = new AbortController();
         this.refreshController = controller;
         const stale = () => this.disposed || controller.signal.aborted || connection !== this.connectionKey();
-        let savingCache = false;
         this.libraryPhase = 'checking';
         this.checkProgress = null;
         this.syncing = true;
@@ -302,7 +312,10 @@ export default class MoonReaderSyncPlugin extends Plugin {
             const path = this.cachePath(source);
             const unchanged = this.cache.source === source && !!this.cache.checkedAt && result.books.length === this.cache.books.length &&
                 result.books.every((book, index) => this.cache.books[index] === book) && await this.app.vault.adapter.exists(path);
-            savingCache = true;
+            if (stale()) return;
+            this.savingCache = true;
+            this.status = t('正在保存缓存…', 'Saving cache…');
+            this.notify();
             try {
                 if (unchanged) await writeCheckTime(this.app.vault.adapter, path, this.cache.checkedAt, result.checkedAt);
                 else await writeCache(this.app.vault.adapter, path, next);
@@ -314,9 +327,9 @@ export default class MoonReaderSyncPlugin extends Plugin {
             if (!unchanged) this.cache = next;
             this.libraryPhase = result.failed ? 'partial' : 'ready';
             const changes: string[] = [];
-            if (result.updated) changes.push(result.updated + t(' 本更新', ' books updated'));
-            if (result.removed) changes.push(result.removed + t(' 本移除', ' books removed'));
-            if (result.failed) changes.push(result.failed + t(' 本更新失败', ' book updates failed'));
+            if (result.updated) changes.push(result.updated + t(' 本更新', result.updated === 1 ? ' book updated' : ' books updated'));
+            if (result.removed) changes.push(result.removed + t(' 本移除', result.removed === 1 ? ' book removed' : ' books removed'));
+            if (result.failed) changes.push(result.failed + t(' 本更新失败', result.failed === 1 ? ' book update failed' : ' book updates failed'));
             if (!result.books.length && !result.failed) changes.push(t('目录中没有 .an 文件', 'No .an files in this folder'));
             this.librarySummary = changes.join(' · ') || t('无更新', 'No updates');
             this.status = t('刷新完成', 'Refresh complete') + ': ' + result.updated + t(' 本更新，', ' updated, ') +
@@ -328,10 +341,11 @@ export default class MoonReaderSyncPlugin extends Plugin {
             if (stale()) return;
             const code = (error as { status?: number } | null)?.status;
             this.libraryPhase = code === 401 || code === 403 ? 'auth' : 'error';
-            this.librarySummary = savingCache ? t('本地缓存保存失败', 'Could not save local cache') : t('远端检查失败', 'Remote check failed');
+            this.librarySummary = this.savingCache ? t('本地缓存保存失败', 'Could not save local cache') : t('远端检查失败', 'Remote check failed');
             this.status = errorMessage(error) + ' ' + t('已有缓存仍可浏览和导入。', 'Existing cached books remain available.');
         } finally {
             if (this.refreshController === controller) this.refreshController = null;
+            this.savingCache = false;
             this.syncing = false;
             this.checkProgress = null;
             this.notify();

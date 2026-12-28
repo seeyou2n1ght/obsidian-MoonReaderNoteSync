@@ -757,9 +757,11 @@ test('saved connection folds in full settings and partial results expose failure
     assert.ok(!disclosure.contains(input(tab.containerEl, 'Books shown')));
     dav.state.getStatus = 403; h.plugin.openLibrary(); await until(() => !h.plugin.syncing);
     const root = h.plugin.browser.contentEl;
-    const failed = root.querySelector('button[aria-expanded][type=button]') || [...root.querySelectorAll('button')].find(el => el.textContent.includes('updates failed'));
-    const link = [...root.querySelectorAll('button')].find(el => el.textContent.includes('updates failed'));
-    assert.ok(failed && link); link.click();
+    const link = root.querySelector('.moonreader-library-toolbar button[aria-expanded]');
+    assert.equal(link.hidden, false);
+    assert.match(link.textContent, /1 book update failed/);
+    link.click();
+    assert.equal(link.getAttribute('aria-expanded'), 'true');
     assert.ok(root.querySelector('.moonreader-source').open);
     assert.match(root.querySelector('.moonreader-source-info').textContent, /Authentication or access denied/);
     tab.hide();

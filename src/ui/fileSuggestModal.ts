@@ -1,7 +1,7 @@
-import { App, Notice, SuggestModal, TFile, normalizePath } from 'obsidian';
-import { errorMessage, t, UserError } from '../i18n';
+import { App, SuggestModal, TFile, normalizePath } from 'obsidian';
+import { t, UserError } from '../i18n';
 
-type NoteSuggestion =
+export type NoteSuggestion =
     | { kind: 'existing'; file: TFile }
     | { kind: 'create'; path: string; basename: string };
 
@@ -24,11 +24,18 @@ export function toNewNotePath(raw: string): string {
     return normalizePath(base + '.md');
 }
 
+export async function createTargetNote(app: App, path: string): Promise<TFile> {
+    const existing = app.vault.getAbstractFileByPath(path);
+    if (existing instanceof TFile) return existing;
+    if (existing) throw new UserError(t('同名目录已存在，请换一个笔记名。', 'A folder with that name already exists. Choose another name.'));
+    return app.vault.create(path, '');
+}
+
 export class FileSuggestModal extends SuggestModal<NoteSuggestion> {
     private chosen = false;
     constructor(
         app: App,
-        private select: (file: TFile) => void,
+        private select: (item: NoteSuggestion) => void,
         private restoreFocus: () => void,
         private suggestedName = ''
     ) {
@@ -43,7 +50,8 @@ export class FileSuggestModal extends SuggestModal<NoteSuggestion> {
             .map(file => ({ kind: 'existing', file }));
         const candidatePath = toNewNotePath(query.trim() || this.suggestedName);
         if (candidatePath && !files.some(file => file.path.toLocaleLowerCase() === candidatePath.toLocaleLowerCase())) {
-            matched.push({ kind: 'create', path: candidatePath, basename: candidatePath.slice(0, -3) });
+            // Keep Enter on the first existing match while making creation visible in large vaults.
+            matched.splice(1, 0, { kind: 'create', path: candidatePath, basename: candidatePath.slice(0, -3) });
         }
         return matched;
     }
@@ -54,32 +62,12 @@ export class FileSuggestModal extends SuggestModal<NoteSuggestion> {
             return;
         }
         el.createDiv({ text: t('新建笔记：', 'Create note: ') + item.basename });
-        el.createEl('small', { text: item.path, cls: 'moonreader-meta' });
+        el.createEl('small', { text: t('仓库根目录 · ', 'Vault root · ') + item.path, cls: 'moonreader-meta' });
     }
     onChooseSuggestion(item: NoteSuggestion) {
+        if (this.chosen) return;
         this.chosen = true;
-        if (item.kind === 'existing') {
-            this.select(item.file);
-            this.restoreFocus();
-            return;
-        }
-        void (async () => {
-            try {
-                const existing = this.app.vault.getAbstractFileByPath(item.path);
-                if (existing instanceof TFile) {
-                    this.select(existing);
-                } else if (existing) {
-                    throw new UserError(t('同名目录已存在，请换一个笔记名。', 'A folder with that name already exists. Choose another name.'));
-                } else {
-                    const created = await this.app.vault.create(item.path, '');
-                    this.select(created);
-                }
-            } catch (error) {
-                new Notice(errorMessage(error));
-            } finally {
-                this.restoreFocus();
-            }
-        })();
+        this.select(item);
     }
     onClose() { super.onClose(); if (!this.chosen) this.restoreFocus(); }
 }

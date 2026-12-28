@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { book, harness, until } from './helpers.mjs';
 
 function findChromium() {
     const candidates = [
@@ -97,6 +98,14 @@ test('CSS layout keeps modal height fixed on preview expand, clips scroll below 
     const browserPath = findChromium();
     if (!browserPath) { t.skip('No Chromium binary found'); return; }
     const styles = await readFile('styles.css', 'utf8');
+    const h = await harness(t);
+    h.target.path = 'Reading/' + 'Long-title-'.repeat(10) + 'Target.md';
+    const notes = Array.from({ length: 172 }, (_, i) => ({ ...book.notes[0], note: i % 2 ? 'Thought' : '' }));
+    h.plugin.cache.books = [{ ...book, bookName: 'Long title '.repeat(20), lastModified: '2026-02-02', notes }];
+    const modal = new h.BookSuggestModal(h.app, h.plugin, h.view, () => {});
+    modal.open();
+    await until(() => modal.contentEl.querySelector('.moonreader-book-preview .markdown-rendered'));
+    t.after(() => modal.close());
     const profileDir = await mkdtemp(join(tmpdir(), 'moonreader-layout-'));
     const proc = spawn(browserPath, [
         '--headless=new',
@@ -121,7 +130,7 @@ test('CSS layout keeps modal height fixed on preview expand, clips scroll below 
         cdp?.close();
         proc.kill();
         await new Promise(resolve => setTimeout(resolve, 150));
-        await rm(profileDir, { recursive: true, force: true });
+        await rm(profileDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
     });
 
     const endpoint = await waitForListeningPort(proc);
@@ -154,59 +163,15 @@ test('CSS layout keeps modal height fixed on preview expand, clips scroll below 
             --font-monospace: monospace;
         }
         * { box-sizing: border-box; }
+        button { white-space: nowrap; padding: 5px 10px; }
+        .modal { padding: 20px; }
         body { margin: 0; background: #141418; color: var(--text-normal); font-family: sans-serif; }
         /* Simulate Obsidian 1.15 setting-item separator rule */
         .setting-item { display: flex; align-items: center; padding: 12px 0; }
         .setting-item + .setting-item { border-top: 1px solid var(--background-modifier-border); }
         ${styles}
     </style></head><body>
-        <section class="modal moonreader-library">
-            <h2>Reading notes</h2>
-            <div class="modal-content">
-                <div class="moonreader-library-toolbar">
-                    <div class="moonreader-meta" data-phase="ready">Today · Checked</div>
-                    <button type="button">Refresh</button>
-                    <button type="button">Settings</button>
-                </div>
-                <div class="moonreader-workspace" data-picker="closed">
-                    <button class="moonreader-switch-book" type="button">Switch book</button>
-                    <div class="moonreader-sidebar">
-                        <input type="search">
-                        <div class="moonreader-book-list">
-                            <button class="moonreader-book-item" aria-selected="true"><span>Book A</span><small class="moonreader-meta">172</small></button>
-                        </div>
-                    </div>
-                    <div class="moonreader-reading">
-                        <div class="moonreader-reading-panel">
-                            <div class="moonreader-preview-toolbar">
-                                <h3 class="moonreader-book-title">Book A</h3>
-                                <div class="moonreader-preview-range">
-                                    <div class="moonreader-meta">Preview 3 / 172 notes</div>
-                                    <button type="button">Preview all</button>
-                                </div>
-                                <div class="moonreader-preview-controls">
-                                    <label>Note order <select><option>Chapter</option></select></label>
-                                    <button type="button">Adjust template</button>
-                                </div>
-                            </div>
-                            <div class="moonreader-reading-body">
-                                <div class="moonreader-preview moonreader-book-preview">
-                                    <div class="markdown-rendered" id="notes"></div>
-                                </div>
-                                <div class="moonreader-preview-more" id="more"><span>169 more</span><button>Show all</button></div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-                <div class="moonreader-footer">
-                    <div class="moonreader-import-actions">
-                        <div class="moonreader-destination"><span class="moonreader-meta">Write to</span><button>Target.md</button></div>
-                        <button>At cursor ▾</button>
-                        <button class="mod-cta">Insert all 172 notes</button>
-                    </div>
-                </div>
-            </div>
-        </section>
+        ${modal.modalEl.outerHTML}
         <div class="moonreader-settings moonreader-connection-group" style="width: 680px; margin-top: 24px;">
             <div class="moonreader-connection-card">
                 <div class="setting-item moonreader-connection-field moonreader-connection-url"><div class="setting-item-info">URL</div><div class="setting-item-control"><input type="text"></div></div>
@@ -221,17 +186,17 @@ test('CSS layout keeps modal height fixed on preview expand, clips scroll below 
 
     const evalJs = async expression => {
         const res = await cdp.send('Runtime.evaluate', { expression, returnByValue: true });
-        if (res.exceptionDetails) throw new Error(res.exceptionDetails.text);
+        if (res.exceptionDetails) throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text);
         return res.result.value;
     };
 
     const desktop = await evalJs(`(() => {
-        const notes = document.getElementById('notes');
+        const notes = document.querySelector('.moonreader-book-preview .markdown-rendered');
         notes.innerHTML = Array.from({ length: 3 }, (_, i) => '<blockquote>Note ' + i + '</blockquote>').join('');
         const modal = document.querySelector('.moonreader-library');
         const h3 = modal.getBoundingClientRect().height;
         notes.innerHTML = Array.from({ length: 172 }, (_, i) => '<blockquote>Note ' + i + ' line text</blockquote>').join('');
-        document.getElementById('more').hidden = true;
+        document.querySelector('.moonreader-preview-more').hidden = true;
         const h172 = modal.getBoundingClientRect().height;
         const body = document.querySelector('.moonreader-reading-body');
         const toolbar = document.querySelector('.moonreader-preview-toolbar');
@@ -281,4 +246,32 @@ test('CSS layout keeps modal height fixed on preview expand, clips scroll below 
     assert.equal(narrow.switchDisplay, 'block');
     assert.equal(narrow.sidebarDisplay, 'none');
     assert.equal(narrow.modalOverflowX, false);
+    for (const [width, height] of [[500, 700], [360, 640], [550, 380]]) {
+        await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+        const compact = await evalJs(`(() => {
+            const workspace = document.querySelector('.moonreader-workspace');
+            const footer = document.querySelector('.moonreader-footer');
+            const sidebar = document.querySelector('.moonreader-sidebar');
+            const body = document.querySelector('.moonreader-reading-body');
+            const results = {
+                bodyHeight: body.clientHeight,
+                overflow: ['.modal-content', '.moonreader-preview-toolbar', '.moonreader-import-actions'].filter(selector => {
+                    const el = document.querySelector(selector);
+                    return el.scrollWidth > el.clientWidth + 1;
+                }),
+                hasFooter: footer.clientHeight > 0
+            };
+            workspace.dataset.picker = 'open';
+            results.picker = sidebar.clientWidth > 0 && !footer.clientHeight && !body.clientHeight;
+            workspace.dataset.empty = 'true';
+            results.noBooks = !sidebar.clientWidth && document.querySelector('.moonreader-reading').clientWidth > 0;
+            workspace.dataset.empty = 'false';
+            workspace.dataset.picker = 'closed';
+            return results;
+        })()`);
+        assert.deepEqual(compact.overflow, [], 'No horizontal clipping at ' + width);
+        assert.ok(compact.hasFooter && compact.bodyHeight > 60, 'Preview and actions at ' + width);
+        assert.ok(compact.picker, 'Only the picker should be visible while browsing');
+        assert.ok(compact.noBooks, 'Empty library guidance should stay visible');
+    }
 });

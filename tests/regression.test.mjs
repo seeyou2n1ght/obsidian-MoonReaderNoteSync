@@ -87,6 +87,14 @@ test('multi-note rendering separates entries lacking trailing newlines while pre
     assert.equal(renderNotes([withNote, withoutNote], '\n> {highlightText}'), '\n> First\n> Second');
     assert.equal(renderNotes([withNote, withoutNote, { ...note, note: 'Last' }], '{note}'), 'Thought\n\nLast');
 });
+test('empty conditional entries preserve the previous line boundary across a long book', () => {
+    const template = '{#note}{note}{/note}';
+    const samples = ['', 'A', ' ', '', 'B\r\n', '', 'C', '\r\nD', '', 'E', ''];
+    const notes = samples.map(value => ({ ...note, note: value }));
+    const expected = 'A\n\nB\r\nC\r\nD\n\nE';
+    assert.equal(renderNotes(notes, template), expected);
+    assert.equal(renderNotes(Array(400).fill(notes).flat(), template), Array(400).fill(expected).join('\n\n'));
+});
 test('templates support conditional blocks, decode <BR> line breaks inside quotes, and stay non-recursive', () => {
     const withNote = { ...note, id: '1', highlightText: 'Para 1<BR>Para 2', note: 'Line A<br>Line B' };
     const withoutNote = { ...note, id: '2', highlightText: 'Plain {#note}literal{/note}', note: '   ' };

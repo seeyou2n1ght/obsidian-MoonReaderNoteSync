@@ -40,6 +40,7 @@ Keychain names accept lowercase letters, numbers and dashes, up to 64 characters
 #### Refresh and cache behavior
 
 - Each time the plugin starts, the first library open shows cached books immediately and checks the configured backup in the background. Reopening the library reuses that result; use **Refresh** or **Retry** to check again.
+- Choose **Cancel refresh** while listing or downloading to keep your local library and last check time. Outstanding requests may finish, but the plugin ignores their results. Cancellation is disabled once the cache starts saving.
 - Select the server name in the top bar to inspect the backup folder, last check time, and per-book failure reasons. Press **Escape** or click outside to close the details popover.
 - If a background check removes the currently selected book, select another book before importing. Checks that leave cached books unchanged save only a small timestamp record.
 - Each WebDAV request times out after 30 seconds. Connection checks can be cancelled; closing settings discards drafts and cancels saves that have not started writing, while an in-flight commit finishes and switches the library to the new connection.
@@ -48,18 +49,22 @@ Keychain names accept lowercase letters, numbers and dashes, up to 64 characters
 
 Choose the default book and note orders in settings. Changing either order in the library also saves that preference. Notes can follow backup order, chapter and reading position (`offset`, with legacy cached notes falling back to backup order), or annotation time in either direction. Missing times appear last when sorting by time.
 
-Select a book to preview its first three sorted annotations. Choose **Preview all** to expand the full preview. Use the fixed preview toolbar to change order, show the first three again, or adjust the template. After changing order or template, wait for the updated preview before importing. The import button writes **all annotations** from that book; the footer shows the destination and insertion mode.
+By default, the plugin imports the whole book. When a book has both plain highlights and personal notes, choose **Annotated** to include only entries with a personal note and their associated highlights. Selecting another book resets the scope to **All**. Refreshing the same book keeps the filter, even if no annotated entries remain.
+
+The preview shows the first three entries in the selected scope and order. **Preview all** expands the preview without changing the import scope. After changing the scope, order or template, wait for the preview to update. Check the destination, mode and count in the footer before importing.
 
 - The default inserts at the cursor captured when the panel opened, without replacing selected text. If another pane has focus, it uses the most recent Markdown note still open.
-- With no open destination, use **Choose note** to select an existing Markdown file or create a new note directly from the picker (defaulting to the selected book title), then append.
+- With no open destination, use **Choose note** to select an existing Markdown file or create a new note directly from the picker (defaulting to the selected book title), then append. Import and destination selection pause during creation. Check the destination path before importing.
 - Click the destination path to change files or create a new note. The adjacent mode menu selects cursor insertion, append, or replacement. In a narrow window, use **Switch book** to reopen the list. Replacement requires confirmation and preserves leading YAML properties.
-- Arrow keys select books, Enter focuses the import button, and Ctrl/Cmd+Enter imports (disabled while typing inside the template editor). Shortcuts cannot bypass confirmation.
+- Choosing **Replace body** reads the destination note first. If its path or file contents have changed by the time you write, the plugin stops the replacement. Cancel, check the destination, and choose **Replace body** again.
+- Press **Ctrl/Cmd+F** to search, ↑/↓ to select a book and **Enter** to go to its preview. While searching, **Esc** clears the query. In a narrow window, press **Esc** again to return to the selected book.
+- **Ctrl/Cmd+Enter** activates the primary action. From the narrow book list, the first press only opens the preview. The shortcut respects confirmations and is disabled in the template editor.
 
 Importing the same book into the same note again requires confirmation during one plugin session. **There is no deduplication across sessions or two-way sync**; repeated imports may duplicate content and block IDs. Remote backups are never modified. Closing during a write waits for it to finish.
 
 ### Library display
 
-Use the list's order button to sort by title or backup modification time in either direction. The default is newest backup first; missing dates appear last. Dates refer to backup files, not reading or annotation time.
+The list shows each book’s entry count and the backup file’s modification date in local time. Use the order button to sort by title or backup modification time in either direction. The default is newest backup first, with missing dates last.
 
 **Books shown** sets the display limit; `0` shows all books. Search covers all cached books before applying the limit, which does not affect downloads. Display and default insertion preferences save immediately.
 

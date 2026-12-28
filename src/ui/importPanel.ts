@@ -1,8 +1,8 @@
 import { App, ButtonComponent, Component, DropdownComponent, MarkdownView, Menu, Notice, TFile } from 'obsidian';
 import type MoonReaderSyncPlugin from '../main';
 import type { BookItem } from '../utils/notes';
-import { mergeNote, orderedNotes, renderNotes } from '../utils/notes';
-import { FileSuggestModal } from './fileSuggestModal';
+import { hasAnnotation, mergeNote, orderedNotes, renderNotes } from '../utils/notes';
+import { createTargetNote, FileSuggestModal, type NoteSuggestion } from './fileSuggestModal';
 import { NotePreview, TemplateBuilderUI } from './templateBuilder';
 import { sortPreference } from './sortPreference';
 import { t, errorMessage, UserError } from '../i18n';
@@ -21,7 +21,13 @@ export class ImportPanel extends Component {
     private initialCursor: { line: number; ch: number } | null;
     private preview!: NotePreview;
     private body!: HTMLElement;
-    private notes: BookItem['notes'] = [];
+    private allNotes: BookItem['notes'] = [];
+    private annotated: BookItem['notes'] = [];
+    private onlyAnnotated = false;
+    private get notes() { return this.onlyAnnotated ? this.annotated : this.allNotes; }
+    private scope!: HTMLElement;
+    private allButton!: ButtonComponent;
+    private annotatedButton!: ButtonComponent;
     private expanded = false;
     private toggle!: ButtonComponent;
     private heading!: HTMLElement;
@@ -37,6 +43,8 @@ export class ImportPanel extends Component {
     private templateToggle!: ButtonComponent;
     private templateEditor!: HTMLTextAreaElement;
     private templateReset!: ButtonComponent;
+    private templateSave!: ButtonComponent;
+    private savingTemplate = false;
     private templateStatus!: HTMLElement;
     private meta!: HTMLElement;
     private warning!: HTMLElement;
@@ -50,9 +58,12 @@ export class ImportPanel extends Component {
     private recovery!: ButtonComponent;
     private menu: Menu | null = null;
     private active = false;
-    busy = false;
+    private operation: 'create' | 'write' | null = null;
+    get busy() { return this.operation !== null; }
     private completed = false;
     private repeatConfirmation = false;
+    private previousMode: ImportAction = 'append';
+    private replacement: { path: string; content?: string } | null = null;
 
     constructor(private app: App, private plugin: MoonReaderSyncPlugin, private content: HTMLElement,
         private footer: HTMLElement, private view: MarkdownView | null, private done: () => void,
@@ -69,9 +80,15 @@ export class ImportPanel extends Component {
         const toolbar = this.content.createDiv({ cls: 'moonreader-preview-toolbar' });
         this.heading = toolbar.createEl('h3', { cls: 'moonreader-book-title' });
         const range = toolbar.createDiv({ cls: 'moonreader-preview-range' });
+        this.scope = range.createDiv({ cls: 'moonreader-scope', attr: { role: 'group', 'aria-label': t('导入范围', 'Import scope') } });
+        this.allButton = new ButtonComponent(this.scope).onClick(() => this.setScope(false));
+        this.annotatedButton = new ButtonComponent(this.scope)
+            .setTooltip(t('只导入写过批注的条目，保留对应高亮', 'Only include entries with a personal note, keeping the associated highlights'))
+            .onClick(() => this.setScope(true));
         this.meta = range.createDiv({ cls: 'moonreader-meta' });
         const controls = toolbar.createDiv({ cls: 'moonreader-preview-controls' });
-        const orderLabel = controls.createEl('label', { text: t('笔记顺序 ', 'Note order ') });
+        const orderLabel = controls.createEl('label');
+        orderLabel.createSpan({ text: t('笔记顺序 ', 'Note order ') });
         const dropdown = new DropdownComponent(orderLabel);
         dropdown.selectEl.setAttribute('aria-label', t('笔记排序', 'Note order'));
         this.toggle = new ButtonComponent(range).onClick(() => {
@@ -83,7 +100,7 @@ export class ImportPanel extends Component {
         });
         this.templateToggle.buttonEl.setAttribute('aria-expanded', 'false');
         const sortFeedback = toolbar.createDiv({ cls: 'moonreader-meta moonreader-sort-feedback', attr: { role: 'status' } });
-        this.body = this.content.createDiv({ cls: 'moonreader-reading-body' });
+        this.body = this.content.createDiv({ cls: 'moonreader-reading-body', attr: { tabindex: '-1', 'aria-label': t('笔记预览', 'Note preview') } });
         this.warning = this.body.createDiv({ cls: 'moonreader-warning' });
         this.templateDetails = this.body.createDiv({ cls: 'moonreader-template-details' });
         this.templateDetails.hidden = true;
@@ -105,18 +122,21 @@ export class ImportPanel extends Component {
             this.updateTemplateState();
             this.updatePreview(true, false);
         });
-        new ButtonComponent(templateActions).setButtonText(t('保存为默认模板', 'Save as default template')).onClick(async () => {
+        this.templateSave = new ButtonComponent(templateActions).setButtonText(t('保存为默认模板', 'Save as default template')).onClick(async () => {
+            if (this.busy || this.savingTemplate) return;
             try {
-                if (this.busy) return;
                 if (!this.template.trim()) throw new UserError(t('模板不能为空。', 'The template cannot be empty.'));
+                this.savingTemplate = true;
+                this.updateTemplateState();
+                this.templateStatus.setText(t('正在保存…', 'Saving…'));
                 await this.plugin.updateSettings({ noteTemplate: this.template });
+                this.plugin.notify();
                 if (this.active) {
-                    this.templateDirty = false;
-                    this.templateStatus.setText(t('默认模板已保存。', 'Default template saved.'));
-                    this.updateTemplateState();
-                    this.plugin.notify();
+                    this.templateDirty = this.template !== this.plugin.settings.noteTemplate;
+                    this.templateStatus.setText(this.templateDirty ? t('后续修改尚未保存。', 'Later edits are unsaved.') : t('默认模板已保存。', 'Default template saved.'));
                 }
             } catch (error) { if (this.active) this.templateStatus.setText(errorMessage(error)); }
+            finally { this.savingTemplate = false; if (this.active) this.updateTemplateState(); }
         });
         this.templateStatus = editorContainer.createDiv({ cls: 'moonreader-meta moonreader-template-status', attr: { role: 'status', 'aria-live': 'polite' } });
         this.updateTemplateState();
@@ -141,9 +161,8 @@ export class ImportPanel extends Component {
         this.targetLabel = new ButtonComponent(destination).onClick(() => this.chooseTarget()).buttonEl;
         this.modeButton = new ButtonComponent(actions).setTooltip(t('写入方式', 'Import mode')).onClick(() => this.openMenu());
         this.modeButton.buttonEl.setAttribute('aria-haspopup', 'menu');
-        this.primary = new ButtonComponent(actions).setCta().onClick(() => {
-            if (!this.target) this.chooseTarget(); else void this.submit();
-        });
+        this.primary = new ButtonComponent(actions).setCta().onClick(() => this.activatePrimary());
+        this.primary.buttonEl.setAttribute('aria-keyshortcuts', 'Control+Enter Meta+Enter');
         sortPreference(this.plugin, this, dropdown, 'note', sortFeedback, saving => {
             this.orderSaving = saving;
             if (this.active) this.updateButton();
@@ -153,28 +172,52 @@ export class ImportPanel extends Component {
         if (this.busy) return;
         const sameBook = this.book === book;
         if (this.book?.fileHref !== book?.fileHref) {
+            this.onlyAnnotated = false;
             this.expanded = false;
             if (this.body) this.body.scrollTop = 0;
         }
         this.book = book;
         const refreshPreview = !sameBook || this.lastOrder !== this.plugin.settings.noteOrder;
         this.lastOrder = this.plugin.settings.noteOrder;
-        if (refreshPreview) this.notes = book ? orderedNotes(book.notes, this.plugin.settings.noteOrder) : [];
+        if (refreshPreview) {
+            this.allNotes = book ? orderedNotes(book.notes, this.plugin.settings.noteOrder) : [];
+            this.annotated = this.allNotes.filter(hasAnnotation);
+            this.updateScope();
+        }
         if (!sameBook) {
+            this.replacement = null;
+            if (!preserveFeedback || this.action === 'overwrite') this.clearFeedback();
             if (this.action === 'overwrite') this.action = 'append';
-            if (!preserveFeedback) this.clearFeedback();
             this.recovery.buttonEl.hidden = true;
             this.confirmation.empty(); this.confirmation.hidden = true; this.repeatConfirmation = false;
         }
         this.heading.setText(book?.bookName || t('阅读笔记', 'Reading notes'));
+        this.heading.title = book?.bookName || '';
         this.updateWarning();
         if (refreshPreview) this.updatePreview();
         this.updateDestination(); this.updateButton();
     }
+    private setScope(onlyAnnotated: boolean) {
+        if (this.busy || this.onlyAnnotated === onlyAnnotated) return;
+        this.onlyAnnotated = onlyAnnotated;
+        this.expanded = false;
+        this.body.scrollTop = 0;
+        this.updateScope();
+        // Any prior confirmation covered a different set of notes.
+        this.setAction(this.action === 'overwrite' ? this.previousMode : this.action);
+        this.updatePreview();
+    }
+    private updateScope() {
+        this.scope.hidden = !this.onlyAnnotated && (!this.annotated.length || this.annotated.length === this.allNotes.length);
+        this.allButton.setButtonText(t('全部 ', 'All ') + this.allNotes.length);
+        this.annotatedButton.setButtonText(t('仅含批注 ', 'Annotated ') + this.annotated.length);
+        this.allButton.buttonEl.setAttribute('aria-pressed', String(!this.onlyAnnotated));
+        this.annotatedButton.buttonEl.setAttribute('aria-pressed', String(this.onlyAnnotated));
+    }
     syncDefaultTemplate() {
         if (!this.active || this.busy) return;
         const latest = this.plugin.settings.noteTemplate;
-        if (!this.templateDirty && this.template !== latest) {
+        if (!this.templateDirty && !this.savingTemplate && this.template !== latest) {
             this.template = latest;
             this.templateEditor.value = latest;
             this.templateStatus.setText('');
@@ -192,7 +235,8 @@ export class ImportPanel extends Component {
         this.templateToggle.setButtonText(modified ? base + t(' · 未保存', ' · modified') : base);
         this.templateToggle.buttonEl.dataset.dirty = String(modified);
         this.templateToggle.buttonEl.dataset.open = String(open);
-        this.templateReset.setDisabled(this.busy || !modified);
+        this.templateReset.setDisabled(this.busy || this.savingTemplate || !modified);
+        this.templateSave.setDisabled(this.busy || this.savingTemplate);
     }
     private showTemplate(open: boolean) {
         this.templateDetails.hidden = !open;
@@ -209,7 +253,8 @@ export class ImportPanel extends Component {
         if (contentChanged) this.previewReady = false;
         const count = this.notes.length;
         const visible = this.expanded ? this.notes : this.notes.slice(0, 3);
-        this.meta.setText(t('预览 ', 'Preview ') + visible.length + ' / ' + count + t(' 条', ' notes'));
+        this.meta.setText(count ? t('预览 ', 'Preview ') + visible.length + ' / ' + count + t(' 条', count === 1 ? ' note' : ' notes') :
+            this.onlyAnnotated ? t('没有批注，可切回「全部」', 'No annotations. Select All to see highlights.') : t('本书暂无笔记', 'No notes in this book'));
         this.meta.title = this.lastOrder?.startsWith('chapter') ? t('按章节与书内位置排序；旧缓存沿用备份顺序', 'Sorted by chapter and reading position; legacy cache uses backup order') : '';
         this.toggle.buttonEl.hidden = count <= 3;
         this.toggle.setButtonText(this.expanded ? t('收起至前 3 条', 'Show first 3') : t('查看全部', 'Preview all'));
@@ -228,6 +273,7 @@ export class ImportPanel extends Component {
             this.previewReady = ready;
             this.previewStatus.setText('');
             this.updateButton();
+            if (!this.primary.buttonEl.disabled && this.body.ownerDocument.activeElement === this.body) this.primary.buttonEl.focus();
         };
         if (debounce) this.renderTimer = window.setTimeout(() => void render(), 180);
         else void render();
@@ -245,35 +291,82 @@ export class ImportPanel extends Component {
         this.modeButton.setButtonText((this.action === 'cursor' ? t('光标处插入', 'At cursor') : this.action === 'append' ? t('文末追加', 'Append to end') : t('替换正文', 'Replace body')) + ' ▾');
     }
     private get writeBlocked() {
-        return this.busy || this.completed || this.orderSaving || !this.previewReady || !this.notes.length || !this.template.trim();
+        return !this.active || this.busy || this.completed || this.orderSaving || !this.previewReady ||
+            !this.notes.length || !this.template.trim() || (this.action === 'overwrite' && this.replacement?.content === undefined);
+    }
+    private primaryLabel(): string {
+        if (this.operation === 'create') return t('正在新建…', 'Creating…');
+        if (this.operation === 'write') return t('正在写入…', 'Writing…');
+        if (!this.target) return t('选择笔记', 'Choose note');
+        if (this.onlyAnnotated) {
+            const verb = this.action === 'cursor' ? t('插入 ', 'Insert ') : this.action === 'append' ? t('追加 ', 'Append ') : t('替换 ', 'Replace ');
+            return verb + this.notes.length + t(' 条含批注笔记', this.notes.length === 1 ? ' annotated note' : ' annotated notes');
+        }
+        const verb = this.action === 'cursor' ? t('插入全部 ', 'Insert all ') :
+            this.action === 'append' ? t('追加全部 ', 'Append all ') : t('替换全部 ', 'Replace all ');
+        return verb + this.notes.length + t(' 条', this.notes.length === 1 ? ' note' : ' notes');
     }
     private updateButton() {
-        const count = this.book?.notes.length || 0;
-        this.primary.setButtonText(this.busy ? t('正在写入…', 'Writing…') : !this.target ? t('选择笔记', 'Choose note') :
-            (this.action === 'cursor' ? t('插入全部 ', 'Insert all ') : this.action === 'append' ? t('追加全部 ', 'Append all ') : t('替换全部 ', 'Replace all ')) + count + t(' 条', count === 1 ? ' note' : ' notes'));
+        const count = this.notes.length;
+        this.primary.setButtonText(this.primaryLabel());
         this.actions.hidden = !this.confirmation.hidden;
         this.primary.setDisabled(this.writeBlocked || this.action === 'overwrite' || this.repeatConfirmation);
         this.modeButton.setDisabled(this.busy || !count);
         const confirm = this.confirmation.querySelector<HTMLButtonElement>('.mod-cta');
         if (confirm) confirm.disabled = this.writeBlocked;
     }
+    activatePrimary() {
+        if (this.primary.buttonEl.disabled || !this.confirmation.hidden) return;
+        if (!this.target) this.chooseTarget(); else void this.submit();
+    }
     focusPrimary() {
-        if (this.confirmation.hidden) this.primary.buttonEl.focus();
+        if (this.confirmation.hidden && this.primary.buttonEl.disabled) this.body.focus();
+        else if (this.confirmation.hidden) this.primary.buttonEl.focus();
         else this.confirmation.querySelector('button')?.focus();
+    }
+    private scopeSummary() {
+        return (this.onlyAnnotated ? t('仅含批注 ', 'Annotated ') : t('全部 ', 'All ')) + this.notes.length + t(' 条', this.notes.length === 1 ? ' note' : ' notes') + ' · ';
     }
     private setAction(action: ImportAction) {
         if (this.busy) return;
+        if (this.action !== 'overwrite') this.previousMode = this.action;
+        this.replacement = null;
         this.action = action;
         this.clearFeedback(); this.confirmation.hidden = true; this.confirmation.empty(); this.repeatConfirmation = false;
         this.updateWarning();
         this.updateDestination(); this.updateButton();
         if (action === 'overwrite' && this.target && this.book) {
             this.confirmation.hidden = false;
-            this.confirmation.createEl('p', { text: t('将替换 ', 'Replace the body of ') + this.target.path + t(' 的正文，保留 YAML 属性。', ', preserving YAML properties.') });
-            new ButtonComponent(this.confirmation).setButtonText(t('取消', 'Cancel')).onClick(() => this.setAction(this.target === this.originalFile ? 'cursor' : 'append'));
+            this.confirmation.createEl('p', { text: this.scopeSummary() + t('将替换 ', 'Replace the body of ') + this.target.path + t(' 的正文，保留 YAML 属性。', ', preserving YAML properties.') });
+            new ButtonComponent(this.confirmation).setButtonText(t('取消', 'Cancel')).onClick(() => this.dismissSecondary());
             new ButtonComponent(this.confirmation).setCta().setButtonText(t('确认替换', 'Confirm replacement')).onClick(() => { void this.submit(true); }).buttonEl.addClass('mod-warning');
             this.updateButton(); this.focusPrimary();
+            void this.prepareReplacement(this.target);
         }
+    }
+    private async prepareReplacement(file: TFile) {
+        // A cancelled dialog's read must never arm a newer confirmation, even for the same file.
+        const snapshot = { path: file.path };
+        this.replacement = snapshot;
+        this.status.setText(t('正在读取目标笔记…', 'Reading the target note…'));
+        try {
+            const content = await this.app.vault.read(file);
+            if (!this.active || this.replacement !== snapshot) return;
+            this.replacement = { ...snapshot, content };
+            this.status.setText('');
+            this.updateButton();
+        } catch {
+            if (this.active && this.replacement === snapshot) {
+                this.status.setText(t('无法读取目标笔记，请取消后检查文件并重新选择。', 'Cannot read the target note. Cancel, check the file and select it again.'));
+            }
+        }
+    }
+    private checkReplacement(target: TFile, content?: string) {
+        const snapshot = this.replacement;
+        if (snapshot?.path === target.path && this.app.vault.getAbstractFileByPath(target.path) === target &&
+            (content === undefined || snapshot.content === content)) return;
+        this.replacement = null;
+        throw new UserError(t('目标笔记已变化，未替换正文。请取消后重新选择替换。', 'Target note changed. Nothing was replaced. Cancel and choose Replace body again.'));
     }
     private openMenu() {
         if (this.busy) return;
@@ -289,14 +382,41 @@ export class ImportPanel extends Component {
     }
     private chooseTarget() {
         if (this.busy) return;
-        new FileSuggestModal(this.app, file => {
-            if (!this.active || this.busy) return;
-            this.target = file;
-            this.setAction('append'); this.updatePreview();
-        }, () => { if (this.active) this.focusPrimary(); }, this.book?.bookName || '').open();
+        new FileSuggestModal(this.app, item => { void this.selectTarget(item); },
+            () => { if (this.active) this.focusPrimary(); }, this.book?.bookName || '').open();
+    }
+    private async selectTarget(item: NoteSuggestion) {
+        if (!this.active || this.busy) return;
+        if (item.kind === 'existing') this.target = item.file;
+        else {
+            this.setOperation('create');
+            try {
+                this.target = await createTargetNote(this.app, item.path);
+            } catch (error) {
+                new Notice(errorMessage(error));
+                return;
+            } finally {
+                this.setOperation(null);
+            }
+        }
+        if (!this.active) return;
+        this.setAction('append');
+        this.updatePreview();
+        this.focusPrimary();
+    }
+    private setOperation(operation: 'create' | 'write' | null) {
+        this.operation = operation;
+        if (!this.active) return;
+        this.footer.querySelectorAll<HTMLButtonElement>('button').forEach(el => el.disabled = this.busy);
+        this.content.querySelectorAll<HTMLInputElement>('button, textarea, input, select').forEach(el => {
+            el.disabled = this.busy || (this.orderSaving && el.tagName === 'SELECT');
+        });
+        this.updateTemplateState();
+        this.updateButton();
+        this.changed();
     }
     dismissSecondary(): boolean {
-        if (!this.confirmation.hidden) { this.setAction(this.repeatConfirmation ? this.action : this.target === this.originalFile ? 'cursor' : 'append'); return true; }
+        if (!this.confirmation.hidden) { this.setAction(this.repeatConfirmation ? this.action : this.previousMode); this.focusPrimary(); return true; }
         if (!this.templateDetails.hidden) { this.showTemplate(false); return true; }
         return false;
     }
@@ -307,19 +427,19 @@ export class ImportPanel extends Component {
             if (this.repeatConfirmation) return;
             this.repeatConfirmation = true;
             this.confirmation.empty(); this.confirmation.hidden = false;
-            this.confirmation.createEl('p', { text: t('已导入过这本书，是否仍要再次写入 ', 'This book was already imported. Write it again to ') + this.target.path + '?' });
-            new ButtonComponent(this.confirmation).setButtonText(t('取消', 'Cancel')).onClick(() => this.setAction(this.action));
+            this.confirmation.createEl('p', { text: this.scopeSummary() + t('已导入过这本书，是否仍要再次写入 ', 'This book was already imported. Write it again to ') + this.target.path + '?' });
+            new ButtonComponent(this.confirmation).setButtonText(t('取消', 'Cancel')).onClick(() => this.dismissSecondary());
             new ButtonComponent(this.confirmation).setCta().setButtonText(t('仍然导入', 'Import again')).onClick(() => { void this.submit(false, true); });
             this.updateButton(); this.focusPrimary(); return;
         }
-        const target = this.target, action = this.action, book = this.book;
+        const target = this.target, action = this.action;
         const importKey = this.importKey();
-        this.busy = true; this.changed(); this.updateButton(); this.recovery.buttonEl.hidden = true;
+        this.setOperation('write');
+        this.recovery.buttonEl.hidden = true;
         this.status.setText(t('正在写入…', 'Writing…'));
-        this.footer.querySelectorAll<HTMLButtonElement>('button').forEach(el => el.disabled = true);
-        this.content.querySelectorAll<HTMLInputElement>('button, textarea, input, select').forEach(el => el.disabled = true);
         try {
-            if (this.app.vault.getAbstractFileByPath(target.path) !== target) throw new UserError(t('目标笔记已移动或删除，请重新选择。', 'The target note was moved or deleted. Select it again.'));
+            if (action === 'overwrite') this.checkReplacement(target);
+            else if (this.app.vault.getAbstractFileByPath(target.path) !== target) throw new UserError(t('目标笔记已移动或删除，请重新选择。', 'The target note was moved or deleted. Select it again.'));
             const text = renderNotes(this.notes, this.template);
             if (!text.trim()) throw new UserError(t('模板生成了空内容，请调整模板。', 'The template produced empty content. Adjust the template.'));
             if (action === 'cursor') {
@@ -329,19 +449,17 @@ export class ImportPanel extends Component {
                     throw new UserError(t('原笔记已关闭、切换或内容已变化。可改为文末追加。', 'The original note was closed or changed. You can append to the end instead.'));
                 }
                 this.view.editor.replaceRange(text, this.initialCursor);
-            } else await this.app.vault.process(target, content => mergeNote(content, text, action));
+            } else await this.app.vault.process(target, content => {
+                // Recheck inside the atomic edit in case the file changed while waiting for the vault.
+                if (action === 'overwrite') this.checkReplacement(target, content);
+                return mergeNote(content, text, action);
+            });
             this.completed = true;
             this.plugin.sessionImports.add(importKey);
-            new Notice(book.notes.length + t(' 条笔记已写入 ', ' notes written to ') + target.path);
+            new Notice(this.notes.length + t(' 条笔记已写入 ', this.notes.length === 1 ? ' note written to ' : ' notes written to ') + target.path);
         } catch (error) { if (this.active) this.status.setText(errorMessage(error)); }
         finally {
-            this.busy = false;
-            if (this.active) {
-                this.footer.querySelectorAll<HTMLButtonElement>('button').forEach(el => el.disabled = false);
-                this.content.querySelectorAll<HTMLInputElement>('button, textarea, input, select').forEach(el => el.disabled = false);
-                this.updateTemplateState();
-                this.updateButton(); this.changed();
-            }
+            this.setOperation(null);
             if (this.completed && this.active) this.done();
         }
     }
