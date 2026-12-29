@@ -1,7 +1,7 @@
 import { App, ButtonComponent, Component, PluginSettingTab, Setting, SettingGroup, type SettingDefinitionItem } from 'obsidian';
 import type MoonReaderSyncPlugin from '../main';
 import { ConnectionSection } from './connectionSection';
-import { NotePreview, TemplateBuilderUI } from './templateBuilder';
+import { NotePreview, TemplateBuilderUI, templateError } from './templateBuilder';
 import { sortPreference } from './sortPreference';
 import { renderNotes } from '../utils/notes';
 import { t, errorMessage, UserError } from '../i18n';
@@ -158,19 +158,21 @@ export class MoonReaderWebDAVSettingTab extends PluginSettingTab {
                         const preview = currentOwner.addChild(new NotePreview(this.app, section.createDiv({ cls: 'moonreader-preview' })));
                         TemplateBuilderUI.build(editor, template, value => {
                             template = value;
-                            feedback.setText(template === this.plugin.settings.noteTemplate ? '' : t('修改尚未保存。', 'Unsaved changes.'));
+                            feedback.setText(templateError(template) || (template === this.plugin.settings.noteTemplate ? '' : t('修改尚未保存。', 'Unsaved changes.')));
                             void preview.render(renderNotes(TemplateBuilderUI.sample(), template), '');
                         });
                         void preview.render(renderNotes(TemplateBuilderUI.sample(), template), '');
                         const feedback = section.createDiv({ cls: 'moonreader-preference-feedback', attr: { role: 'status', 'aria-live': 'polite' } });
+                        feedback.setText(templateError(template));
                         const save = new ButtonComponent(section).setButtonText(t('保存默认模板', 'Save default template')).onClick(async () => {
                             try {
-                                if (!template.trim()) throw new UserError(t('模板不能为空。', 'The template cannot be empty.'));
+                                const issue = templateError(template);
+                                if (issue) throw new UserError(issue);
                                 save.setDisabled(true);
                                 feedback.setText(t('正在保存…', 'Saving…'));
                                 await this.plugin.updateSettings({ noteTemplate: template });
                                 this.plugin.notify();
-                                feedback.setText(template === this.plugin.settings.noteTemplate ? t('默认模板已保存。', 'Default template saved.') : t('后续修改尚未保存。', 'Later edits are unsaved.'));
+                                feedback.setText(templateError(template) || (template === this.plugin.settings.noteTemplate ? t('默认模板已保存。', 'Default template saved.') : t('后续修改尚未保存。', 'Later edits are unsaved.')));
                             } catch (error) { feedback.setText(errorMessage(error)); }
                             finally { save.setDisabled(false); }
                         });

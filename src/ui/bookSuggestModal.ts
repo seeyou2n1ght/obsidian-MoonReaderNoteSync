@@ -216,6 +216,7 @@ export class BookSuggestModal extends Modal {
     }
     private updateConnectionBar() {
         const { cache, libraryPhase: phase, checkProgress, syncing, settings } = this.plugin;
+        this.panel.updateCacheHint();
         const configured = syncing || this.plugin.configured();
         let url: URL | undefined;
         try { url = new URL(settings.webDavUrl); } catch { /* Invalid saved address can be corrected in settings. */ }

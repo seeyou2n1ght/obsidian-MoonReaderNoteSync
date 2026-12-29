@@ -8,6 +8,8 @@ Requires **Obsidian 1.13.0 or later on desktop**. Mobile is not supported. See [
 
 ## Installation
 
+> **Already using 0.20.0?** That version number was a mistake. Fixes continue with [0.7.1](https://github.com/seeyou2n1ght/obsidian-MoonReaderNoteSync/releases/tag/0.7.1). Because the number is lower, Obsidian may skip the update. Quit Obsidian and follow the manual download steps below to replace only the three plugin files. Keep `data.json` and the cache. After restarting, check that the plugin shows 0.7.1 or a later stable release.
+
 ### Obsidian community plugins
 
 1. Open **Settings → Community plugins** and turn on community plugins if needed.
@@ -51,12 +53,13 @@ Choose the default book and note orders in settings. Changing either order in th
 
 By default, the plugin imports the whole book. When a book has both plain highlights and personal notes, choose **Annotated** to include only entries with a personal note and their associated highlights. Selecting another book resets the scope to **All**. Refreshing the same book keeps the filter, even if no annotated entries remain.
 
-The preview shows the first three entries in the selected scope and order. **Preview all** expands the preview without changing the import scope. After changing the scope, order or template, wait for the preview to update. Check the destination, mode and count in the footer before importing.
+The preview shows the first three non-blank entries produced by the template in the selected order. Blank results are skipped in the import count. Check any unknown fields or unmatched conditional tags before saving or importing. **Preview all** expands the preview without changing the import scope. After changing the scope, order or template, wait for the preview to update. Check the destination, mode and count in the footer before importing.
 
-- The default inserts at the cursor captured when the panel opened, without replacing selected text. If another pane has focus, it uses the most recent Markdown note still open.
+- The default inserts at the cursor captured when the panel opened, without replacing selected text. Leading blockquotes are separated from surrounding text with line breaks. If another pane has focus, it uses the most recent Markdown note still open.
 - With no open destination, use **Choose note** to select an existing Markdown file or create a new note directly from the picker (defaulting to the selected book title), then append. Import and destination selection pause during creation. Check the destination path before importing.
 - Click the destination path to change files or create a new note. The adjacent mode menu selects cursor insertion, append, or replacement. In a narrow window, use **Switch book** to reopen the list. Replacement requires confirmation and preserves leading YAML properties.
-- Choosing **Replace body** reads the destination note first. If its path or file contents have changed by the time you write, the plugin stops the replacement. Cancel, check the destination, and choose **Replace body** again.
+- During a refresh, importing uses the local cache. If you switch books after creating a note with the suggested book title, confirm that you still want to write there. If the destination moves or is renamed, select it again.
+- Choosing **Replace body** reads the destination note first. Changing the template or note order cancels the pending confirmation. If its path or file contents have changed by the time you write, the plugin stops the replacement. Cancel, check the destination, and choose **Replace body** again.
 - Press **Ctrl/Cmd+F** to search, ↑/↓ to select a book and **Enter** to go to its preview. While searching, **Esc** clears the query. In a narrow window, press **Esc** again to return to the selected book.
 - **Ctrl/Cmd+Enter** activates the primary action. From the narrow book list, the first press only opens the preview. The shortcut respects confirmations and is disabled in the template editor.
 

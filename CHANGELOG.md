@@ -1,6 +1,34 @@
 # 更新记录 / Changelog
 
+## 0.7.1
+
+### 版本号更正
+
+0.20.0 的版本号误发。0.7.1 包含该版的全部改动和以下修复。使用 0.6.0 或更早版本的用户可以直接更新。
+
+**已安装 0.20.0 的用户**可能收不到更新提示。请退出 Obsidian，将 [0.7.1 发布页](https://github.com/seeyou2n1ght/obsidian-MoonReaderNoteSync/releases/tag/0.7.1) 的 `main.js`、`manifest.json` 和 `styles.css` 覆盖到笔记库的 `.obsidian/plugins/obsidian-moonreader-sync/`，保留 `data.json` 和缓存文件。重启后在社区插件中确认版本为 0.7.1。
+
+### 修复
+
+- 预览、确认和写入通知统一按模板生成的非空条目计数。未知字段或条件块错误会阻止保存和导入。
+- 更改模板或排序后需重新确认替换。目标笔记移动、改名或删除后会停止写入。按书名新建笔记后切换书籍，写入前会提示核对目标。
+- 在光标处插入引用块时，补足与前后正文之间的换行。刷新书库期间，导入栏会提示当前使用本地缓存。
+
+### Version correction
+
+0.20.0 was published with the wrong version number. 0.7.1 includes all its changes and the fixes below. You can update directly from 0.6.0 or earlier.
+
+**If you installed 0.20.0**, Obsidian may skip the lower version number. Quit Obsidian and copy `main.js`, `manifest.json` and `styles.css` from the [0.7.1 release](https://github.com/seeyou2n1ght/obsidian-MoonReaderNoteSync/releases/tag/0.7.1) into your vault's `.obsidian/plugins/obsidian-moonreader-sync/` folder. Replace only those files and keep `data.json` and the cache. Restart Obsidian and check that Community plugins shows 0.7.1.
+
+### Fixes
+
+- Preview, confirmation and import notices count only nonblank template results. Unknown fields and invalid conditional blocks prevent saving or importing.
+- Changing the template or sort order cancels pending replacement. Imports stop if the destination moves, is renamed or is deleted. Switching books after creating a note named for a book prompts you to check the destination.
+- Inserting a blockquote at the cursor keeps surrounding text outside the quote. During a refresh, the import panel tells you when it uses cached notes.
+
 ## 0.20.0
+
+> 此版本号误发，已由 0.7.1 取代。 / Published with an incorrect version number and superseded by 0.7.1.
 
 ### 主要更新
 

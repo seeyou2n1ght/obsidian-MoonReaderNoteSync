@@ -51,9 +51,21 @@ function insideInlineHtmlTag(beforeOnLine: string, afterOnLine: string): boolean
 }
 
 export function renderNotes(notes: MoonReaderNote[], template: string): string {
+    return renderNoteBatch(notes, template).text;
+}
+
+// Count non-blank results before limiting the preview, preserving whitespace in each result.
+export function renderNoteBatch(notes: MoonReaderNote[], template: string, limit = Infinity) {
+    let count = 0;
+    // A literal prefix guarantees output, so the default preview still renders only three entries.
+    const guaranteedOutput = !!template.split('{', 1)[0].trim();
     const chunks: string[] = [];
     let needsSeparator = false;
     for (const note of notes) {
+        if (count === limit && guaranteedOutput) {
+            count = notes.length;
+            break;
+        }
         const fields: Record<string, string> = {
             id: note.id,
             bookName: note.bookName,
@@ -85,12 +97,25 @@ export function renderNotes(notes: MoonReaderNote[], template: string): string {
             }
         );
         // Only adjacent non-empty entries matter. Never rescan the growing book.
-        if (!entry) continue;
+        if (!entry.trim()) continue;
+        count++;
+        if (count > limit) continue;
         if (needsSeparator && !/^\r?\n/.test(entry)) chunks.push('\n\n');
         chunks.push(entry);
         needsSeparator = !entry.endsWith('\n');
     }
-    return chunks.join('');
+    return { text: chunks.join(''), count, visibleCount: Math.min(count, limit) };
+}
+
+// A quote pasted in the middle of prose needs a block boundary on both sides.
+export function formatCursorInsertion(text: string, line: string, column: number, nextLine = ''): string {
+    if (!/^ {0,3}>/.test(text)) return text;
+    const before = line.slice(0, column);
+    const prefix = /[^ ]/.test(before) || before.length + text.indexOf('>') > 3 ? '\n\n' : '';
+    // A non-blank line following an unclosed quote would become a lazy continuation.
+    if (!line.slice(column).trim()) return prefix + text + (nextLine.trim() && !text.endsWith('\n') ? '\n' : '');
+    if (/\r?\n\r?\n$/.test(text)) return prefix + text;
+    return prefix + text + (text.endsWith('\n') ? '\n' : '\n\n');
 }
 
 export function mergeNote(content: string, text: string, action: 'append' | 'overwrite'): string {

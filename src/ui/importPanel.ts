@@ -1,9 +1,9 @@
 import { App, ButtonComponent, Component, DropdownComponent, MarkdownView, Menu, Notice, TFile } from 'obsidian';
 import type MoonReaderSyncPlugin from '../main';
 import type { BookItem } from '../utils/notes';
-import { hasAnnotation, mergeNote, orderedNotes, renderNotes } from '../utils/notes';
-import { createTargetNote, FileSuggestModal, type NoteSuggestion } from './fileSuggestModal';
-import { NotePreview, TemplateBuilderUI } from './templateBuilder';
+import { formatCursorInsertion, hasAnnotation, mergeNote, orderedNotes, renderNoteBatch } from '../utils/notes';
+import { createTargetNote, FileSuggestModal, toNewNotePath, type NoteSuggestion } from './fileSuggestModal';
+import { NotePreview, TemplateBuilderUI, templateError } from './templateBuilder';
 import { sortPreference } from './sortPreference';
 import { t, errorMessage, UserError } from '../i18n';
 
@@ -14,6 +14,10 @@ export class ImportPanel extends Component {
     private template: string;
     private templateDirty = false;
     private target: TFile | null;
+    private targetPath: string;
+    private createdFor: Pick<BookItem, 'fileHref' | 'bookName'> | null = null;
+    private outputCount = 0;
+    private cacheHint!: HTMLElement;
     private originalFile: TFile | null;
     private action: ImportAction;
     private book: BookItem | null = null;
@@ -71,6 +75,7 @@ export class ImportPanel extends Component {
         super();
         this.template = plugin.settings.noteTemplate;
         this.originalFile = this.target = view?.file || null;
+        this.targetPath = this.target?.path ?? '';
         this.action = this.target && plugin.settings.insertAction !== 'append' ? 'cursor' : 'append';
         this.initialEditorText = view?.editor.getValue() ?? null;
         this.initialCursor = view?.editor.getCursor('head') ?? null;
@@ -125,7 +130,8 @@ export class ImportPanel extends Component {
         this.templateSave = new ButtonComponent(templateActions).setButtonText(t('保存为默认模板', 'Save as default template')).onClick(async () => {
             if (this.busy || this.savingTemplate) return;
             try {
-                if (!this.template.trim()) throw new UserError(t('模板不能为空。', 'The template cannot be empty.'));
+                const issue = templateError(this.template);
+                if (issue) throw new UserError(issue);
                 this.savingTemplate = true;
                 this.updateTemplateState();
                 this.templateStatus.setText(t('正在保存…', 'Saving…'));
@@ -148,6 +154,8 @@ export class ImportPanel extends Component {
             this.updatePreview(false);
         });
         this.previewMore.hidden = true;
+        this.cacheHint = this.footer.createDiv({ cls: 'moonreader-meta', attr: { role: 'status' } });
+        this.cacheHint.hidden = true;
         const feedback = this.footer.createDiv({ cls: 'moonreader-import-feedback' });
         this.status = feedback.createDiv({ cls: 'moonreader-status', attr: { role: 'status', 'aria-live': 'polite' } });
         this.recovery = new ButtonComponent(feedback).setButtonText(t('改为文末追加', 'Use append instead')).onClick(() => this.setAction('append'));
@@ -177,6 +185,7 @@ export class ImportPanel extends Component {
             if (this.body) this.body.scrollTop = 0;
         }
         this.book = book;
+        this.updateCacheHint();
         const refreshPreview = !sameBook || this.lastOrder !== this.plugin.settings.noteOrder;
         this.lastOrder = this.plugin.settings.noteOrder;
         if (refreshPreview) {
@@ -196,6 +205,12 @@ export class ImportPanel extends Component {
         this.updateWarning();
         if (refreshPreview) this.updatePreview();
         this.updateDestination(); this.updateButton();
+    }
+    updateCacheHint() {
+        const hidden = !this.book || !this.plugin.syncing || this.busy;
+        if (this.cacheHint.hidden === hidden) return;
+        this.cacheHint.hidden = hidden;
+        this.cacheHint.setText(hidden ? '' : t('正在刷新，当前导入使用本地缓存。', 'Refreshing. Import uses the local cache.'));
     }
     private setScope(onlyAnnotated: boolean) {
         if (this.busy || this.onlyAnnotated === onlyAnnotated) return;
@@ -250,68 +265,87 @@ export class ImportPanel extends Component {
     private updatePreview(contentChanged = true, debounce = false) {
         window.clearTimeout(this.renderTimer);
         const revision = ++this.previewRevision;
-        if (contentChanged) this.previewReady = false;
-        const count = this.notes.length;
-        const visible = this.expanded ? this.notes : this.notes.slice(0, 3);
-        this.meta.setText(count ? t('预览 ', 'Preview ') + visible.length + ' / ' + count + t(' 条', count === 1 ? ' note' : ' notes') :
-            this.onlyAnnotated ? t('没有批注，可切回「全部」', 'No annotations. Select All to see highlights.') : t('本书暂无笔记', 'No notes in this book'));
-        this.meta.title = this.lastOrder?.startsWith('chapter') ? t('按章节与书内位置排序；旧缓存沿用备份顺序', 'Sorted by chapter and reading position; legacy cache uses backup order') : '';
-        this.toggle.buttonEl.hidden = count <= 3;
-        this.toggle.setButtonText(this.expanded ? t('收起至前 3 条', 'Show first 3') : t('查看全部', 'Preview all'));
-        this.toggle.buttonEl.setAttribute('aria-expanded', String(this.expanded));
-        const remaining = count - visible.length;
-        this.previewMore.hidden = remaining <= 0;
-        if (remaining > 0) {
-            this.previewMoreText.setText(t(`还有 ${remaining} 条未展开`, `${remaining} more ${remaining === 1 ? 'note' : 'notes'} not shown`));
-            this.previewMoreButton.setButtonText(t(`展开全部 ${count} 条`, `Show all ${count} notes`));
+        if (contentChanged) {
+            this.previewReady = false;
+            if (!this.confirmation.hidden) {
+                const replacing = this.action === 'overwrite';
+                this.setAction(replacing ? this.previousMode : this.action);
+                if (replacing) this.status.setText(t('模板或顺序已更改。如需替换正文，请重新选择替换。', 'Template or order changed. Choose Replace body again to replace the content.'));
+            }
         }
-        this.previewStatus.setText(t('正在更新预览…', 'Updating preview…'));
-        this.updateButton();
+        const issue = templateError(this.template);
+        this.previewStatus.setText(issue || t('正在更新预览…', 'Updating preview…'));
         const render = async () => {
-            const ready = await this.preview.render(renderNotes(visible, this.template), this.target?.path || '');
+            this.renderTimer = undefined;
+            const { text, count, visibleCount } = issue ? { text: '', count: 0, visibleCount: 0 } :
+                renderNoteBatch(this.notes, this.template, this.expanded ? Infinity : 3);
+            this.outputCount = count;
+            const skipped = this.notes.length - count;
+            const summary = count ? t('预览 ', 'Preview ') + visibleCount + ' / ' + count + t(' 条', count === 1 ? ' note' : ' notes') :
+                this.notes.length ? '' : this.onlyAnnotated ? t('没有批注，可切回「全部」', 'No annotations. Select All to see highlights.') : t('本书暂无笔记', 'No notes in this book');
+            this.meta.setText(summary + (count && skipped ? t(' · 模板跳过 ', ' · Skipped by template: ') + skipped : ''));
+            this.meta.title = this.lastOrder?.startsWith('chapter') ? t('按章节与书内位置排序；旧缓存沿用备份顺序', 'Sorted by chapter and reading position; legacy cache uses backup order') : '';
+            this.toggle.buttonEl.hidden = count <= 3;
+            this.toggle.setButtonText(this.expanded ? t('收起至前 3 条', 'Show first 3') : t('查看全部', 'Preview all'));
+            this.toggle.buttonEl.setAttribute('aria-expanded', String(this.expanded));
+            const remaining = count - visibleCount;
+            this.previewMore.hidden = remaining <= 0;
+            if (remaining > 0) {
+                this.previewMoreText.setText(t(`还有 ${remaining} 条未展开`, `${remaining} more ${remaining === 1 ? 'note' : 'notes'} not shown`));
+                this.previewMoreButton.setButtonText(t(`展开全部 ${count} 条`, `Show all ${count} notes`));
+            }
+            this.updateButton();
+            const ready = await this.preview.render(text, this.targetPath);
             if (!this.active || revision !== this.previewRevision) return;
-            this.previewReady = ready;
-            this.previewStatus.setText('');
+            this.previewReady = ready && count > 0;
+            this.previewStatus.setText(issue || (!count && this.notes.length ? t('模板生成了空内容，请调整模板。', 'The template produced empty content. Adjust the template.') : ''));
             this.updateButton();
             if (!this.primary.buttonEl.disabled && this.body.ownerDocument.activeElement === this.body) this.primary.buttonEl.focus();
         };
-        if (debounce) this.renderTimer = window.setTimeout(() => void render(), 180);
-        else void render();
+        if (debounce && !issue) {
+            this.renderTimer = window.setTimeout(() => void render(), 180);
+            this.updateButton();
+        } else void render();
     }
     private clearFeedback() { this.status.setText(''); this.recovery.buttonEl.hidden = true; }
-    private importKey(): string { return JSON.stringify([this.plugin.cache.source, this.book?.fileHref, this.target?.path]); }
+    private importKey(): string { return JSON.stringify([this.plugin.cache.source, this.book?.fileHref, this.targetPath]); }
+    private get bookTargetWarning(): string {
+        if (!this.book || !this.createdFor || this.book.fileHref === this.createdFor.fileHref) return '';
+        return t('此笔记是为「' + this.createdFor.bookName + '」新建的，请核对目标。', 'This note was created for “' + this.createdFor.bookName + '”. Check the destination.');
+    }
     private updateWarning() {
         const repeat = this.book && this.target && this.action !== 'overwrite' && this.plugin.sessionImports.has(this.importKey());
-        this.warning.setText([this.book?.syncError || '', repeat ? t('本次会话已向此笔记导入过这本书。再次导入可能产生重复内容。', 'This book was already imported into this note during this session. Importing again may duplicate content.') : ''].filter(Boolean).join(' '));
+        this.warning.setText([this.book?.syncError || '', this.bookTargetWarning, repeat ? t('本次会话已向此笔记导入过这本书。再次导入可能产生重复内容。', 'This book was already imported into this note during this session. Importing again may duplicate content.') : ''].filter(Boolean).join(' '));
     }
     private updateDestination() {
-        this.targetLabel.setText(this.target ? this.target.path : t('尚未选择目标笔记', 'No target note selected'));
-        this.targetLabel.title = this.target?.path || '';
-        this.targetLabel.setAttribute('aria-label', this.target ? t('写入 ', 'Write to ') + this.target.path : t('尚未选择目标笔记', 'No target note selected'));
+        this.targetLabel.setText(this.target ? this.targetPath : t('尚未选择目标笔记', 'No target note selected'));
+        this.targetLabel.title = this.targetPath;
+        this.targetLabel.setAttribute('aria-label', this.target ? t('写入 ', 'Write to ') + this.targetPath : t('尚未选择目标笔记', 'No target note selected'));
         this.modeButton.setButtonText((this.action === 'cursor' ? t('光标处插入', 'At cursor') : this.action === 'append' ? t('文末追加', 'Append to end') : t('替换正文', 'Replace body')) + ' ▾');
     }
     private get writeBlocked() {
         return !this.active || this.busy || this.completed || this.orderSaving || !this.previewReady ||
-            !this.notes.length || !this.template.trim() || (this.action === 'overwrite' && this.replacement?.content === undefined);
+            !this.outputCount || !this.template.trim() || (this.action === 'overwrite' && this.replacement?.content === undefined);
     }
     private primaryLabel(): string {
         if (this.operation === 'create') return t('正在新建…', 'Creating…');
         if (this.operation === 'write') return t('正在写入…', 'Writing…');
         if (!this.target) return t('选择笔记', 'Choose note');
-        if (this.onlyAnnotated) {
+        const count = this.outputCount;
+        if (this.onlyAnnotated || count !== this.notes.length) {
             const verb = this.action === 'cursor' ? t('插入 ', 'Insert ') : this.action === 'append' ? t('追加 ', 'Append ') : t('替换 ', 'Replace ');
-            return verb + this.notes.length + t(' 条含批注笔记', this.notes.length === 1 ? ' annotated note' : ' annotated notes');
+            const unit = this.onlyAnnotated ? t(' 条含批注笔记', count === 1 ? ' annotated note' : ' annotated notes') : t(' 条', count === 1 ? ' note' : ' notes');
+            return verb + count + unit;
         }
         const verb = this.action === 'cursor' ? t('插入全部 ', 'Insert all ') :
             this.action === 'append' ? t('追加全部 ', 'Append all ') : t('替换全部 ', 'Replace all ');
-        return verb + this.notes.length + t(' 条', this.notes.length === 1 ? ' note' : ' notes');
+        return verb + count + t(' 条', count === 1 ? ' note' : ' notes');
     }
     private updateButton() {
-        const count = this.notes.length;
         this.primary.setButtonText(this.primaryLabel());
         this.actions.hidden = !this.confirmation.hidden;
         this.primary.setDisabled(this.writeBlocked || this.action === 'overwrite' || this.repeatConfirmation);
-        this.modeButton.setDisabled(this.busy || !count);
+        this.modeButton.setDisabled(this.busy || !this.outputCount || this.renderTimer !== undefined);
         const confirm = this.confirmation.querySelector<HTMLButtonElement>('.mod-cta');
         if (confirm) confirm.disabled = this.writeBlocked;
     }
@@ -325,7 +359,16 @@ export class ImportPanel extends Component {
         else this.confirmation.querySelector('button')?.focus();
     }
     private scopeSummary() {
-        return (this.onlyAnnotated ? t('仅含批注 ', 'Annotated ') : t('全部 ', 'All ')) + this.notes.length + t(' 条', this.notes.length === 1 ? ' note' : ' notes') + ' · ';
+        const scope = this.outputCount !== this.notes.length ? t('实际写入 ', 'Writing ') : this.onlyAnnotated ? t('仅含批注 ', 'Annotated ') : t('全部 ', 'All ');
+        return (this.bookTargetWarning ? this.bookTargetWarning + ' ' : '') + scope + this.outputCount + t(' 条', this.outputCount === 1 ? ' note' : ' notes') + ' · ';
+    }
+    private addConfirmButton(label: string, replace: boolean) {
+        const confirm = new ButtonComponent(this.confirmation).setCta().setButtonText(label);
+        if (replace) confirm.buttonEl.addClass('mod-warning');
+        confirm.onClick(() => {
+            // A click queued on a detached button must not authorize a later confirmation.
+            if (this.confirmation.contains(confirm.buttonEl)) void this.submit(replace, !replace);
+        });
     }
     private setAction(action: ImportAction) {
         if (this.busy) return;
@@ -333,20 +376,25 @@ export class ImportPanel extends Component {
         this.replacement = null;
         this.action = action;
         this.clearFeedback(); this.confirmation.hidden = true; this.confirmation.empty(); this.repeatConfirmation = false;
+        // A fresh replacement explicitly presents the current path for review, even after a rename.
+        if (action === 'overwrite' && this.target && this.target.path !== this.targetPath) {
+            this.targetPath = this.target.path;
+            this.updatePreview();
+        }
         this.updateWarning();
         this.updateDestination(); this.updateButton();
         if (action === 'overwrite' && this.target && this.book) {
             this.confirmation.hidden = false;
-            this.confirmation.createEl('p', { text: this.scopeSummary() + t('将替换 ', 'Replace the body of ') + this.target.path + t(' 的正文，保留 YAML 属性。', ', preserving YAML properties.') });
+            this.confirmation.createEl('p', { text: this.scopeSummary() + t('将替换 ', 'Replace the body of ') + this.targetPath + t(' 的正文，保留 YAML 属性。', ', preserving YAML properties.') });
             new ButtonComponent(this.confirmation).setButtonText(t('取消', 'Cancel')).onClick(() => this.dismissSecondary());
-            new ButtonComponent(this.confirmation).setCta().setButtonText(t('确认替换', 'Confirm replacement')).onClick(() => { void this.submit(true); }).buttonEl.addClass('mod-warning');
+            this.addConfirmButton(t('确认替换', 'Confirm replacement'), true);
             this.updateButton(); this.focusPrimary();
             void this.prepareReplacement(this.target);
         }
     }
     private async prepareReplacement(file: TFile) {
         // A cancelled dialog's read must never arm a newer confirmation, even for the same file.
-        const snapshot = { path: file.path };
+        const snapshot = { path: this.targetPath };
         this.replacement = snapshot;
         this.status.setText(t('正在读取目标笔记…', 'Reading the target note…'));
         try {
@@ -361,9 +409,16 @@ export class ImportPanel extends Component {
             }
         }
     }
+    private isSelectedTarget(target: TFile): boolean {
+        // Obsidian updates TFile.path in place on a rename. Compare against the displayed path.
+        return target.path === this.targetPath && this.app.vault.getAbstractFileByPath(this.targetPath) === target;
+    }
+    private checkTarget(target: TFile) {
+        if (!this.isSelectedTarget(target)) throw new UserError(t('目标笔记已移动、改名或删除，请重新选择。', 'The target note was moved, renamed or deleted. Select it again.'));
+    }
     private checkReplacement(target: TFile, content?: string) {
         const snapshot = this.replacement;
-        if (snapshot?.path === target.path && this.app.vault.getAbstractFileByPath(target.path) === target &&
+        if (snapshot?.path === this.targetPath && this.isSelectedTarget(target) &&
             (content === undefined || snapshot.content === content)) return;
         this.replacement = null;
         throw new UserError(t('目标笔记已变化，未替换正文。请取消后重新选择替换。', 'Target note changed. Nothing was replaced. Cancel and choose Replace body again.'));
@@ -382,10 +437,11 @@ export class ImportPanel extends Component {
     }
     private chooseTarget() {
         if (this.busy) return;
-        new FileSuggestModal(this.app, item => { void this.selectTarget(item); },
+        const suggestedBook = this.book;
+        new FileSuggestModal(this.app, item => { void this.selectTarget(item, suggestedBook); },
             () => { if (this.active) this.focusPrimary(); }, this.book?.bookName || '').open();
     }
-    private async selectTarget(item: NoteSuggestion) {
+    private async selectTarget(item: NoteSuggestion, suggestedBook: BookItem | null) {
         if (!this.active || this.busy) return;
         if (item.kind === 'existing') this.target = item.file;
         else {
@@ -400,12 +456,16 @@ export class ImportPanel extends Component {
             }
         }
         if (!this.active) return;
+        this.targetPath = item.kind === 'existing' ? item.file.path : item.path;
+        this.createdFor = item.kind === 'create' && suggestedBook && item.path === toNewNotePath(suggestedBook.bookName)
+            ? { fileHref: suggestedBook.fileHref, bookName: suggestedBook.bookName } : null;
         this.setAction('append');
         this.updatePreview();
         this.focusPrimary();
     }
     private setOperation(operation: 'create' | 'write' | null) {
         this.operation = operation;
+        this.updateCacheHint();
         if (!this.active) return;
         this.footer.querySelectorAll<HTMLButtonElement>('button').forEach(el => el.disabled = this.busy);
         this.content.querySelectorAll<HTMLInputElement>('button, textarea, input, select').forEach(el => {
@@ -423,13 +483,14 @@ export class ImportPanel extends Component {
     async submit(confirmReplacement = false, confirmRepeat = false) {
         if (this.writeBlocked || !this.book || !this.target) return;
         if (this.action === 'overwrite' && (!confirmReplacement || this.confirmation.hidden)) return;
-        if (this.action !== 'overwrite' && this.plugin.sessionImports.has(this.importKey()) && !(confirmRepeat && this.repeatConfirmation && !this.confirmation.hidden)) {
+        const repeated = this.plugin.sessionImports.has(this.importKey());
+        if (this.action !== 'overwrite' && (repeated || this.bookTargetWarning) && !(confirmRepeat && this.repeatConfirmation && !this.confirmation.hidden)) {
             if (this.repeatConfirmation) return;
             this.repeatConfirmation = true;
             this.confirmation.empty(); this.confirmation.hidden = false;
-            this.confirmation.createEl('p', { text: this.scopeSummary() + t('已导入过这本书，是否仍要再次写入 ', 'This book was already imported. Write it again to ') + this.target.path + '?' });
+            this.confirmation.createEl('p', { text: this.scopeSummary() + (repeated ? t('已导入过这本书，是否仍要再次写入 ', 'This book was already imported. Write it again to ') : t('仍要写入 ', 'Write to ')) + this.targetPath + '?' });
             new ButtonComponent(this.confirmation).setButtonText(t('取消', 'Cancel')).onClick(() => this.dismissSecondary());
-            new ButtonComponent(this.confirmation).setCta().setButtonText(t('仍然导入', 'Import again')).onClick(() => { void this.submit(false, true); });
+            this.addConfirmButton(repeated ? t('仍然导入', 'Import again') : t('仍然写入', 'Import anyway'), false);
             this.updateButton(); this.focusPrimary(); return;
         }
         const target = this.target, action = this.action;
@@ -439,8 +500,8 @@ export class ImportPanel extends Component {
         this.status.setText(t('正在写入…', 'Writing…'));
         try {
             if (action === 'overwrite') this.checkReplacement(target);
-            else if (this.app.vault.getAbstractFileByPath(target.path) !== target) throw new UserError(t('目标笔记已移动或删除，请重新选择。', 'The target note was moved or deleted. Select it again.'));
-            const text = renderNotes(this.notes, this.template);
+            else this.checkTarget(target);
+            const { text, count } = renderNoteBatch(this.notes, this.template);
             if (!text.trim()) throw new UserError(t('模板生成了空内容，请调整模板。', 'The template produced empty content. Adjust the template.'));
             if (action === 'cursor') {
                 if (!this.view || !this.app.workspace.getLeavesOfType('markdown').some(leaf => leaf.view === this.view) ||
@@ -448,15 +509,19 @@ export class ImportPanel extends Component {
                     this.recovery.buttonEl.hidden = false;
                     throw new UserError(t('原笔记已关闭、切换或内容已变化。可改为文末追加。', 'The original note was closed or changed. You can append to the end instead.'));
                 }
-                this.view.editor.replaceRange(text, this.initialCursor);
+                const { line, ch } = this.initialCursor;
+                const lines = this.initialEditorText?.split('\n', line + 2) ?? [];
+                const insertion = formatCursorInsertion(text, lines[line] ?? '', ch, lines[line + 1]);
+                this.view.editor.replaceRange(insertion, this.initialCursor);
             } else await this.app.vault.process(target, content => {
                 // Recheck inside the atomic edit in case the file changed while waiting for the vault.
                 if (action === 'overwrite') this.checkReplacement(target, content);
+                else this.checkTarget(target);
                 return mergeNote(content, text, action);
             });
             this.completed = true;
             this.plugin.sessionImports.add(importKey);
-            new Notice(this.notes.length + t(' 条笔记已写入 ', this.notes.length === 1 ? ' note written to ' : ' notes written to ') + target.path);
+            new Notice(count + t(' 条笔记已写入 ', count === 1 ? ' note written to ' : ' notes written to ') + this.targetPath);
         } catch (error) { if (this.active) this.status.setText(errorMessage(error)); }
         finally {
             this.setOperation(null);

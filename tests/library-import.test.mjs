@@ -45,6 +45,7 @@ test('replacement refuses a renamed file or a concurrent edit and requires fresh
         button(modal.modalEl, 'Cancel').click();
         chooseMode(h, modal, 'overwrite');
         assert.ok(modal.contentEl.querySelector('.moonreader-confirmation').textContent.includes(h.target.path));
+        assert.equal(modal.contentEl.querySelector('.moonreader-destination button').textContent, h.target.path);
         await until(() => !button(modal.modalEl, 'Confirm replacement').disabled);
         button(modal.modalEl, 'Confirm replacement').click();
         await until(() => h.state.writes === 1);
@@ -642,9 +643,19 @@ test('sorting and pending preview block every write entry until the selected ord
         await until(() => h.plugin.settings.noteOrder === 'chapter-asc');
         assert.equal(preview.textContent, 'ABC');
         checkBlocked(); render.resolve();
-        await until(() => !action.disabled);
+        await until(() => !importAction(modal.contentEl).disabled);
         assert.equal(preview.textContent, 'DCB');
-        action.click(); await until(() => h.state.writes === 1);
+        if (replace) {
+            assert.equal(modal.contentEl.querySelector('.moonreader-confirmation').hidden, true);
+            assert.equal(action.isConnected, false);
+            action.click();
+            assert.equal(h.state.writes, 0);
+            chooseMode(h, modal, 'overwrite');
+            const fresh = button(modal.contentEl, 'Confirm replacement');
+            await until(() => !fresh.disabled);
+            fresh.click();
+        } else action.click();
+        await until(() => h.state.writes === 1);
         assert.ok(h.files.get(h.target).endsWith('D\n\nC\n\nB\n\nA'));
     }
 });
@@ -891,4 +902,197 @@ test('creating a target blocks shortcuts, clicks and another picker until the ne
     assert.equal(h.files.get(h.target), before);
     assert.match(h.files.get(created), /Highlight/);
     assert.equal(h.state.writes, 1);
+});
+
+const importAction = root => root.querySelector('.moonreader-import-actions .mod-cta');
+
+test('conditional templates preview the first actual output and report the same count on replacement', async t => {
+    const h = await harness(t);
+    h.plugin.settings.noteTemplate = '{#note}{note}{/note}\n';
+    const modal = await openImport(h), root = modal.contentEl;
+    const notes = ['', ' ', '<BR>', 'One thought'].map((note, i) => ({ ...book.notes[0], id: String(i), note }));
+    h.plugin.cache.books = [{ ...book, notes }];
+    h.plugin.notify();
+    await until(() => !importAction(root).disabled);
+    assert.equal(root.querySelector('.moonreader-book-preview').textContent, 'One thought');
+    assert.match(root.querySelector('.moonreader-preview-range').textContent, /Preview 1 \/ 1 note/);
+    assert.ok(root.querySelector('.moonreader-preview-more').hidden);
+    assert.equal(importAction(root).textContent, 'Insert 1 note');
+    chooseMode(h, modal, 'overwrite');
+    const confirmation = root.querySelector('.moonreader-confirmation');
+    assert.match(confirmation.textContent, /Writing 1 note/);
+    const confirm = button(confirmation, 'Confirm replacement');
+    await until(() => !confirm.disabled);
+    confirm.click();
+    await until(() => h.document.querySelector('.notice'));
+    assert.equal(h.files.get(h.target), '---\ntitle: test\n---\nOne thought\n');
+    assert.match(h.document.querySelector('.notice').textContent, /^1 note written/);
+});
+
+test('filtered output has consistent collapsed and expanded counts and zero output blocks writing', async t => {
+    const h = await harness(t);
+    h.plugin.settings.noteTemplate = '{note}';
+    const modal = await openImport(h), root = modal.contentEl;
+    const notes = ['', 'A', ' ', 'B', 'C', '', 'D'].map(note => ({ ...book.notes[0], note }));
+    h.plugin.cache.books = [{ ...book, notes }]; h.plugin.notify();
+    const preview = root.querySelector('.moonreader-book-preview');
+    await until(() => !importAction(root).disabled);
+    assert.equal(preview.textContent, 'ABC');
+    assert.equal(importAction(root).textContent, 'Insert 4 notes');
+    button(root, 'Show all 4 notes').click();
+    await until(() => preview.textContent === 'ABCD');
+    assert.match(root.querySelector('.moonreader-preview-range').textContent, /Preview 4 \/ 4 notes/);
+    change(h, root.querySelector('textarea'), '{#note}  {/note}\n');
+    await until(() => /empty content/i.test(root.querySelector('.moonreader-preview-status').textContent));
+    assert.equal(preview.textContent, '');
+    assert.ok(importAction(root).disabled);
+    assert.ok(root.querySelector('[aria-label="Import mode"]').disabled);
+    assert.equal(h.state.writes, 0);
+    modal.close();
+});
+
+test('invalid field names and mismatched conditionals are flagged in both template editors', async t => {
+    const h = await harness(t), modal = await openImport(h), root = modal.contentEl;
+    const original = h.plugin.settings.noteTemplate;
+    const tab = settings(h), settingsRoot = tab.containerEl;
+    button(root, 'Adjust template').click();
+    const editor = root.querySelector('textarea');
+    for (const [value, error] of [['{highlightTxt}', /Unknown template field/], ['{#note}{note}', /Missing closing tag/], ['{#note}{note}{/chapter}', /Unmatched closing tag/]]) {
+        change(h, editor, value);
+        assert.match(root.querySelector('.moonreader-preview-status').textContent, error);
+        assert.ok(importAction(root).disabled);
+        button(root, 'Save as default template').click();
+        change(h, settingsRoot.querySelector('textarea'), value);
+        assert.match(settingsRoot.querySelector('.moonreader-settings-template').textContent, error);
+        button(settingsRoot, 'Save default template').click();
+        await h.plugin.saves;
+        assert.equal(h.plugin.settings.noteTemplate, original);
+        assert.equal(h.state.saves, 0);
+    }
+    assert.equal(h.state.writes, 0);
+    change(h, editor, '{#note}{note}{/note}');
+    await until(() => !importAction(root).disabled);
+    assert.equal(root.querySelector('.moonreader-book-preview').textContent, 'Thought');
+    // A literal placeholder in the book is data. Only the user's template is validated.
+    h.plugin.cache.books = [{ ...book, notes: [{ ...book.notes[0], note: '{highlightTxt}' }] }];
+    h.plugin.notify();
+    await until(() => !importAction(root).disabled);
+    assert.equal(root.querySelector('.moonreader-book-preview').textContent, '{highlightTxt}');
+    tab.hide(); modal.close();
+});
+
+test('template edits disarm replacement immediately and a stale button cannot confirm a newer snapshot', async t => {
+    const h = await harness(t), modal = await openImport(h), root = modal.contentEl;
+    chooseMode(h, modal, 'overwrite');
+    const confirmation = root.querySelector('.moonreader-confirmation');
+    const old = button(confirmation, 'Confirm replacement');
+    await until(() => !old.disabled);
+    button(root, 'Adjust template').click();
+    change(h, root.querySelector('textarea'), '{note}');
+    assert.equal(confirmation.hidden, true);
+    await until(() => !importAction(root).disabled);
+    old.click();
+    assert.equal(h.state.writes, 0);
+    chooseMode(h, modal, 'overwrite');
+    const current = button(confirmation, 'Confirm replacement');
+    await until(() => !current.disabled);
+    old.click();
+    assert.equal(h.state.writes, 0);
+    current.click();
+    await until(() => h.state.writes === 1);
+    assert.equal(h.files.get(h.target), '---\ntitle: test\n---\nThought');
+});
+
+test('renaming a destination blocks cursor insertion, append and a queued append until reselected', async t => {
+    const h = await harness(t), original = h.files.get(h.target);
+    for (const mode of ['cursor', 'append', 'queued']) {
+        h.target.path = 'Target.md';
+        const modal = await openImport(h), root = modal.contentEl;
+        if (mode !== 'cursor') chooseMode(h, modal, 'append');
+        const rename = () => { h.target.path = 'Archive.md'; };
+        if (mode === 'queued') h.state.beforeWrite = rename;
+        else rename();
+        importAction(root).click();
+        await until(() => !!root.querySelector('.moonreader-status').textContent && !importAction(root).disabled);
+        assert.match(root.querySelector('.moonreader-status').textContent, /renamed/);
+        assert.equal(h.files.get(h.target), original);
+        assert.equal(h.state.writes, 0);
+        assert.equal(h.plugin.sessionImports.size, 0);
+        h.state.beforeWrite = null;
+        modal.close();
+    }
+    const fresh = await openImport(h);
+    chooseMode(h, fresh, 'append');
+    importAction(fresh.contentEl).click();
+    await until(() => h.state.writes === 1);
+    assert.match(h.document.querySelector('.notice').textContent, /Archive.md/);
+});
+
+test('switching away from the book used to name a new destination asks before writing', async t => {
+    const h = await harness(t), modal = await openImport(h, null), root = modal.contentEl;
+    const other = { ...book, fileHref: 'other.an', bookName: 'Zebra' };
+    h.plugin.cache.books = [book, other]; h.plugin.notify();
+    await until(() => !importAction(root).disabled);
+    importAction(root).click();
+    const create = [...h.document.querySelectorAll('.modal:last-of-type [tabindex]')].find(el => el.textContent.includes('Create note: Synthetic book'));
+    assert.ok(create); create.click();
+    await until(() => importAction(root).textContent.includes('Append') && !importAction(root).disabled);
+    root.querySelector('[title="Zebra"][role="option"]').click();
+    await until(() => !importAction(root).disabled);
+    assert.match(root.querySelector('.moonreader-warning').textContent, /Synthetic book/);
+    importAction(root).click();
+    const confirmation = root.querySelector('.moonreader-confirmation');
+    assert.match(confirmation.textContent, /created for/);
+    modal.inputEl.dispatchEvent(new h.dom.window.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }));
+    assert.equal(h.state.writes, 0);
+    button(confirmation, 'Cancel').click();
+    root.querySelector('[title="Synthetic book"][role="option"]').click();
+    await until(() => !importAction(root).disabled);
+    assert.equal(root.querySelector('.moonreader-warning').textContent, '');
+    importAction(root).click();
+    await until(() => h.state.writes === 1);
+});
+
+test('blockquote cursor insertion separates surrounding prose without changing inline templates', async t => {
+    const h = await harness(t);
+    const { marked } = await import('marked');
+    const position = { line: 0, ch: 5 };
+    h.view.editor.getCursor = () => position;
+    h.view.editor.replaceRange = (text, pos) => {
+        const old = h.files.get(h.target);
+        h.files.set(h.target, old.slice(0, pos.ch) + text + old.slice(pos.ch));
+    };
+    for (const [template, content, expected] of [
+        ['> {highlightText}', 'Prior', 'Prior\n\n> Highlight'],
+        ['> {highlightText}', 'PriorNext', 'Prior\n\n> Highlight\n\nNext'],
+        ['> {highlightText}', 'Prior\nNext', 'Prior\n\n> Highlight\n\nNext'],
+        ['> {highlightText}\n', 'PriorNext', 'Prior\n\n> Highlight\n\nNext'],
+        ['{highlightText}', 'PriorNext', 'PriorHighlightNext']
+    ]) {
+        h.files.set(h.target, content);
+        h.plugin.sessionImports.clear();
+        h.plugin.settings.noteTemplate = template;
+        const modal = await openImport(h);
+        importAction(modal.contentEl).click();
+        assert.equal(h.files.get(h.target), expected);
+        if (template.startsWith('>')) assert.match(marked.parse(h.files.get(h.target)), /<blockquote>\s*<p>Highlight<\/p>\s*<\/blockquote>/);
+    }
+});
+
+test('during refresh the footer identifies cached imports and clears the hint when done', async t => {
+    const h = await harness(t), modal = await openImport(h), root = modal.contentEl;
+    const footer = root.querySelector('.moonreader-footer');
+    assert.doesNotMatch(footer.textContent, /local cache/i);
+    h.plugin.syncing = true; h.plugin.notify();
+    assert.match(footer.textContent, /local cache/i);
+    assert.equal(importAction(root).disabled, false);
+    modal.close();
+    const reopened = await openImport(h);
+    const hint = reopened.contentEl.querySelector('.moonreader-footer > .moonreader-meta');
+    assert.match(hint.textContent, /local cache/i);
+    assert.equal(hint.hidden, false);
+    h.plugin.syncing = false; h.plugin.notify();
+    assert.equal(hint.hidden, true);
+    assert.doesNotMatch(hint.textContent, /local cache/i);
+    reopened.close();
 });

@@ -22,7 +22,7 @@ function findChromium() {
     return candidates.find(path => existsSync(path)) || null;
 }
 
-function waitForListeningPort(proc, timeoutMs = 20_000) {
+function waitForListeningPort(proc, profileDir, timeoutMs = 20_000) {
     return new Promise((resolve, reject) => {
         let stderr = '';
         let settled = false;
@@ -30,11 +30,23 @@ function waitForListeningPort(proc, timeoutMs = 20_000) {
             if (settled) return;
             settled = true;
             clearTimeout(timer);
+            clearInterval(poll);
             fn(value);
         };
         const timer = setTimeout(() => {
             finish(reject, new Error('Timed out waiting for headless Chrome DevTools port. stderr:\n' + stderr.slice(-1000)));
         }, timeoutMs);
+        // On Windows the launcher may exit successfully before Chrome starts, without forwarding stderr.
+        // Only read the port from the fresh, isolated profile created by this test.
+        const poll = process.platform === 'win32' ? setInterval(async () => {
+            try {
+                const data = await readFile(join(profileDir, 'DevToolsActivePort'), 'utf8');
+                const port = Number(data.split('\n', 1)[0]);
+                if (Number.isInteger(port) && port > 0 && port <= 65535) finish(resolve, { host: '127.0.0.1', port });
+            } catch (error) {
+                if (error.code !== 'ENOENT' && error.code !== 'EBUSY') finish(reject, error);
+            }
+        }, 100) : undefined;
         proc.stderr.on('data', chunk => {
             stderr += String(chunk);
             const match = stderr.match(/DevTools listening on ws:\/\/(\[[^\]]+\]|[^:/]+):(\d+)\//);
@@ -42,6 +54,7 @@ function waitForListeningPort(proc, timeoutMs = 20_000) {
         });
         proc.once('error', error => finish(reject, error));
         proc.once('exit', (code, signal) => {
+            if (process.platform === 'win32' && code === 0) return;
             finish(reject, new Error(`Headless Chrome exited early (code=${code}, signal=${signal}). stderr:\n` + stderr.slice(-1000)));
         });
     });
@@ -90,7 +103,11 @@ async function openCdp(wsUrl) {
                 ws.send(JSON.stringify({ id, method, params }));
             });
         },
-        close() { ws.close(); }
+        close() {
+            // The browser can outlive its launcher. Close the isolated browser before removing its profile.
+            if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ id: ++nextId, method: 'Browser.close' }));
+            ws.close();
+        }
     };
 }
 
@@ -128,12 +145,13 @@ test('CSS layout keeps modal height fixed on preview expand, clips scroll below 
     let cdp = null;
     t.after(async () => {
         cdp?.close();
-        proc.kill();
         await new Promise(resolve => setTimeout(resolve, 150));
+        if (proc.exitCode === null) proc.kill();
+        proc.stderr.destroy();
         await rm(profileDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 150 });
     });
 
-    const endpoint = await waitForListeningPort(proc);
+    const endpoint = await waitForListeningPort(proc, profileDir);
     const wsUrl = await waitForPageTarget(endpoint);
     cdp = await openCdp(wsUrl);
     await cdp.send('Page.enable');
@@ -274,4 +292,20 @@ test('CSS layout keeps modal height fixed on preview expand, clips scroll below 
         assert.ok(compact.picker, 'Only the picker should be visible while browsing');
         assert.ok(compact.noBooks, 'Empty library guidance should stay visible');
     }
+
+    // Keep the normal layout assertions above and also check the extra line during a refresh.
+    h.plugin.syncing = true;
+    h.plugin.notify();
+    await cdp.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 640, deviceScaleFactor: 1, mobile: false });
+    const cached = await evalJs(`(() => {
+        document.querySelector('.moonreader-library').outerHTML = ${JSON.stringify(modal.modalEl.outerHTML)};
+        const footer = document.querySelector('.moonreader-footer');
+        return {
+            hint: footer.querySelector('.moonreader-meta').clientHeight > 0,
+            preview: document.querySelector('.moonreader-reading-body').clientHeight,
+            overflow: footer.scrollWidth > footer.clientWidth + 1
+        };
+    })()`);
+    assert.ok(cached.hint && cached.preview > 60, 'Cached import guidance and preview should remain visible');
+    assert.equal(cached.overflow, false, 'The refresh hint should fit the narrow footer');
 });

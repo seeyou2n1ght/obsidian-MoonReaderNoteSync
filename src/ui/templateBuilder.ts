@@ -29,6 +29,33 @@ export class NotePreview extends Component {
     onunload() { this.revision++; }
 }
 
+const templateFields = {
+    bookName: () => t('书名', 'Book'),
+    chapter: () => t('章节索引', 'Chapter index'),
+    highlightText: () => t('高亮原文', 'Highlight'),
+    note: () => t('批注', 'Note'),
+    color: () => t('高亮颜色', 'Color'),
+    timestamp: () => t('UTC 时间', 'UTC time'),
+    id: () => t('笔记编号', 'Note ID')
+};
+
+// Inspect the template only. Book text may itself contain braces or field names.
+export function templateError(value: string): string {
+    if (!value.trim()) return t('模板不能为空。', 'The template cannot be empty.');
+    let open = '';
+    for (const [token, marker, field] of value.matchAll(/\{([#/]?)([\p{L}_][\p{L}\p{N}_-]*)\}/gu)) {
+        if (!Object.hasOwn(templateFields, field)) return t('未知模板字段，请检查拼写。', 'Unknown template field. Check the spelling.') + ' ' + token;
+        if (marker === '#') {
+            if (open) return t('条件块不能嵌套。', 'Conditional blocks cannot be nested.') + ' ' + token;
+            open = field;
+        } else if (marker === '/') {
+            if (open !== field) return t('条件块结束标记不匹配。', 'Unmatched closing tag.') + ' ' + token;
+            open = '';
+        }
+    }
+    return open ? t('条件块缺少结束标记 ', 'Missing closing tag ') + '{/' + open + '}' : '';
+}
+
 export class TemplateBuilderUI {
     static build(container: HTMLElement, initial: string, onChange: (value: string) => void) {
         const editor = container.createEl('textarea', { cls: 'moonreader-template-textarea', attr: { 'aria-label': t('笔记模板', 'Note template'), spellcheck: 'false' } });
@@ -46,11 +73,8 @@ export class TemplateBuilderUI {
             editor.focus();
             onChange(editor.value);
         };
-        for (const [field, label] of [
-            ['bookName', t('书名', 'Book')], ['chapter', t('章节索引', 'Chapter index')],
-            ['highlightText', t('高亮原文', 'Highlight')], ['note', t('批注', 'Note')],
-            ['color', t('高亮颜色', 'Color')], ['timestamp', t('UTC 时间', 'UTC time')], ['id', t('笔记编号', 'Note ID')]
-        ]) {
+        for (const [field, getLabel] of Object.entries(templateFields)) {
+            const label = getLabel();
             const value = '{' + field + '}';
             const button = fields.createEl('button', { attr: { type: 'button', title: label + ' · ' + t('点击或拖入模板', 'Click or drag into the template'), 'aria-label': label + ' ' + value } });
             button.createEl('code', { text: value });
