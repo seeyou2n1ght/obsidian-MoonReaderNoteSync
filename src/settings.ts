@@ -5,8 +5,15 @@ export function isNoteOrder(value: unknown): value is NoteOrder {
     return noteOrders.some(order => order === value);
 }
 
-export interface MoonReaderSyncSettings {
+export const DEFAULT_NOTE_PATH = 'Apps/Books/.Moon+/Cache/';
+
+export interface WebDavFolder {
+    // Keep the verified directory as the cache key and for older plugin versions.
     webDavUrl: string;
+    webDavNotePath: string;
+}
+
+export interface MoonReaderSyncSettings extends WebDavFolder {
     username: string;
     secretId: string;
     noteOrder: NoteOrder;
@@ -20,7 +27,8 @@ export interface MoonReaderSyncSettings {
 }
 
 export const DEFAULT_SETTINGS: MoonReaderSyncSettings = {
-    webDavUrl: 'https://dav.jianguoyun.com/dav/Books/.Notes/',
+    webDavUrl: '',
+    webDavNotePath: DEFAULT_NOTE_PATH,
     username: '',
     secretId: '',
     noteOrder: 'backup',

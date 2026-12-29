@@ -27,6 +27,82 @@ test('configuration typing does not save; first save validates HTTP and stores o
     tab.hide();
 });
 
+test('a Moon+ Reader root, a full URL and a reloaded connection use one directory and cache', async t => {
+    const h = await harness(t), dav = await server(t);
+    const root = dav.url + 'backups/MoonReader/', path = 'Apps/Books/.Moon+/Cache/';
+    const folder = new URL(root + path).pathname;
+    const tab = settings(h);
+    assert.equal(input(tab.containerEl, 'WebDAV folder URL').value, '');
+    assert.equal(h.plugin.libraryPhase, 'cached');
+    change(h, input(tab.containerEl, 'WebDAV folder URL'), root.slice(0, -1));
+    change(h, input(tab.containerEl, 'Username'), 'reader');
+    button(tab.containerEl, 'New Keychain').click();
+    change(h, passwordInput(tab), 'synthetic-test-password');
+    submitConnection(tab).click(); await until(() => !h.plugin.connectionSaving);
+    await h.plugin.refresh();
+    assert.deepEqual(dav.state.requests.map(r => [r.method, r.url]), [
+        ['PROPFIND', folder], ['PROPFIND', folder], ['GET', folder + 'book%23one.an']
+    ]);
+    const source = h.plugin.cache.source;
+    tab.hide();
+    h.plugin.loadData = async () => JSON.parse(await fs.readFile(join(h.vault, h.dir, 'data.json'), 'utf8'));
+    await h.plugin.onload(); tab.display();
+    assert.equal(input(tab.containerEl, 'WebDAV folder URL').value, root);
+    assert.equal(input(tab.containerEl, 'Relative notes path').value, path);
+    assert.equal(h.plugin.cache.books[0].notes[0].note, 'Thought');
+    change(h, input(tab.containerEl, 'WebDAV folder URL'), root + path);
+    submitConnection(tab).click(); await until(() => !h.plugin.connectionSaving);
+    assert.equal(dav.state.requests.at(-1).url, folder);
+    assert.equal(h.plugin.cache.source, source);
+    assert.equal(input(tab.containerEl, 'WebDAV folder URL').value, root);
+    assert.equal(h.plugin.cache.books.length, 1);
+    const { webDavUrl, username, secretId } = h.plugin.settings;
+    h.plugin.loadData = async () => ({ webDavUrl, username, secretId });
+    tab.hide(); await h.plugin.onload(); tab.display();
+    assert.equal(input(tab.containerEl, 'WebDAV folder URL').value, root);
+    assert.equal(input(tab.containerEl, 'Relative notes path').value, path);
+    assert.equal(h.plugin.cache.source, source);
+    assert.equal(h.plugin.cache.books.length, 1);
+    tab.hide();
+});
+
+test('legacy directories stay direct and advanced path edits only switch caches after a successful save', async t => {
+    const h = await harness(t), dav = await server(t);
+    const legacy = { webDavUrl: dav.url + 'Books/.Notes/', username: 'reader', secretId: 'old-key' };
+    h.secrets.set(legacy.secretId, 'synthetic-test-password');
+    h.plugin.loadData = async () => legacy;
+    await h.plugin.onload(); await h.plugin.refresh();
+    const source = h.plugin.cache.source, tab = settings(h);
+    const path = input(tab.containerEl, 'Relative notes path');
+    assert.equal(path.value, '');
+    assert.equal(h.state.saves, 0);
+    assert.equal(dav.state.requests[0].url, '/dav/Books/.Notes/');
+    change(h, path, '../invalid');
+    submitConnection(tab).click(); await until(() => !h.plugin.connectionSaving);
+    assert.match(tab.containerEl.querySelector('.moonreader-status').textContent, /relative folder path/);
+    assert.equal(dav.state.requests.length, 2);
+    change(h, path, 'Custom/Notes');
+    assert.equal(tab.containerEl.querySelector('.moonreader-status').dataset.state, 'dirty');
+    dav.state.status = 404;
+    submitConnection(tab).click(); assert.equal(path.disabled, true);
+    await until(() => !h.plugin.connectionSaving);
+    assert.match(tab.containerEl.querySelector('.moonreader-status').textContent, /relative notes path under Advanced/);
+    assert.equal(h.state.saves, 0); assert.equal(h.plugin.cache.source, source);
+    assert.equal(path.value, 'Custom/Notes'); assert.equal(path.disabled, false);
+    dav.state.status = 207;
+    submitConnection(tab).click(); await until(() => !h.plugin.connectionSaving);
+    assert.equal(dav.state.requests.at(-1).url, '/dav/Books/.Notes/Custom/Notes/');
+    assert.notEqual(h.plugin.cache.source, source); assert.equal(h.plugin.cache.books.length, 0);
+    tab.hide(); tab.display();
+    assert.equal(input(tab.containerEl, 'WebDAV folder URL').value, legacy.webDavUrl);
+    assert.equal(input(tab.containerEl, 'Relative notes path').value, 'Custom/Notes/');
+    change(h, input(tab.containerEl, 'Relative notes path'), '');
+    submitConnection(tab).click(); await until(() => !h.plugin.connectionSaving);
+    assert.equal(h.plugin.cache.source, source); assert.equal(h.plugin.cache.books.length, 1);
+    assert.equal(h.secretState.writes, 0);
+    tab.hide();
+});
+
 test('failed connection keeps old settings; hiding the form cancels an in-flight save', async t => {
     const h = await harness(t), dav = await server(t);
     await connected(h, dav);
@@ -369,13 +445,17 @@ test('connection-only form omits preferences and marks a successful test as not 
     const tab = new h.MoonReaderWebDAVSettingTab(h.app, h.plugin, () => {}, true);
     tab.display();
     assert.ok(!tab.containerEl.querySelector('textarea')); assert.ok(!tab.containerEl.querySelector('select[aria-label^="Default import mode"]'));
-    assert.equal(tab.containerEl.querySelectorAll('input').length, 4);
+    assert.equal(tab.containerEl.querySelectorAll('input').length, 5);
+    const path = input(tab.containerEl, 'Relative notes path');
+    assert.equal(path.closest('details').open, false);
+    assert.equal(path.value, 'Apps/Books/.Moon+/Cache/');
     change(h, input(tab.containerEl, 'WebDAV folder URL'), dav.url);
     change(h, input(tab.containerEl, 'Username'), 'reader');
     button(tab.containerEl, 'New Keychain').click();
     change(h, passwordInput(tab), 'synthetic-test-password');
     button(tab.containerEl, 'Test connection').click(); await until(() => !h.plugin.connectionSaving);
     assert.equal(tab.containerEl.querySelector('.moonreader-status').dataset.state, 'tested');
+    assert.equal(dav.state.requests[0].url, '/dav/Apps/Books/.Moon+/Cache/');
     assert.match(tab.containerEl.textContent, /not saved/i);
     assert.equal(h.secretState.writes, 0); assert.equal(h.state.saves, 0);
     tab.hide();
@@ -438,6 +518,7 @@ test('declarative settings index every editable field without creating UI or sav
     const definitions = tab.getSettingDefinitions();
     const names = definitions.flatMap(group => group.items || [group]).map(item => item.name);
     assert.ok(names.includes('WebDAV folder URL'));
+    assert.ok(names.includes('Relative notes path'));
     assert.ok(names.includes('Username'));
     assert.ok(names.includes('Connection credential'));
     assert.ok(!names.includes('Password or app password'));

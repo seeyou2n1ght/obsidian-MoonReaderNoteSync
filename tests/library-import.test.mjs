@@ -470,7 +470,10 @@ test('library shows the configured server and retains explicit replacement targe
     assert.equal(modal.contentEl.querySelector('.moonreader-source').hidden, true);
     h.secrets.set('synthetic', 'synthetic-password');
     await h.plugin.updateSettings({ username: 'reader', secretId: 'synthetic' }); h.plugin.notify();
+    assert.equal(modal.contentEl.querySelector('.moonreader-source').hidden, true);
+    await h.plugin.updateSettings({ webDavUrl: 'https://fixture.test/dav/Apps/Books/.Moon+/Cache/' }); h.plugin.notify();
     assert.equal(modal.contentEl.querySelector('.moonreader-source').hidden, false);
+    assert.match(modal.contentEl.querySelector('.moonreader-source').textContent, /fixture\.test/);
     chooseMode(h, modal, 'overwrite');
     assert.ok(modal.contentEl.querySelector('.moonreader-confirmation').textContent.includes(h.target.path));
     assert.equal(h.state.writes, 0); modal.close();

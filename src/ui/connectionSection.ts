@@ -1,6 +1,7 @@
 import { App, ButtonComponent, Component, DropdownComponent, Setting, TextComponent, type SettingDefinitionItem } from 'obsidian';
 import type MoonReaderSyncPlugin from '../main';
-import { normalizeWebDavUrl, WebDAVClient } from '../utils/webdav';
+import { resolveWebDavFolder, WebDAVClient } from '../utils/webdav';
+import { DEFAULT_NOTE_PATH, type WebDavFolder } from '../settings';
 import { errorMessage, t, UserError } from '../i18n';
 
 export interface ConnectionSectionHost {
@@ -13,6 +14,15 @@ export interface ConnectionSectionHost {
     onHide(): void;
 }
 
+function folderFields({ webDavUrl, webDavNotePath }: WebDavFolder) {
+    if (!webDavUrl) return { url: '', path: DEFAULT_NOTE_PATH };
+    if (webDavNotePath && webDavUrl.endsWith('/' + webDavNotePath)) {
+        return { url: webDavUrl.slice(0, -webDavNotePath.length), path: webDavNotePath };
+    }
+    // Legacy connections point directly at the folder containing .an files.
+    return { url: webDavUrl, path: '' };
+}
+
 export class ConnectionSection {
     private _saving = false;
     get saving(): boolean { return this._saving; }
@@ -20,12 +30,15 @@ export class ConnectionSection {
     private committing = false;
     private cancelOperation: (() => void) | null = null;
     private url: string;
+    private notePath: string;
     private username: string;
     private password = '';
     private useNewPassword = false;
     private newCredentialName = '';
     private selectedSecretId: string;
     private urlInput: HTMLInputElement | null = null;
+    private pathInput: HTMLInputElement | null = null;
+    private pathSummary: HTMLElement | null = null;
     private usernameInput: HTMLInputElement | null = null;
     private nameInput: HTMLInputElement | null = null;
     private nameFeedback: HTMLElement | null = null;
@@ -44,7 +57,9 @@ export class ConnectionSection {
     private readonly controls = new Set<HTMLInputElement | HTMLButtonElement>();
 
     constructor(private host: ConnectionSectionHost) {
-        this.url = host.plugin.settings.webDavUrl;
+        const { url, path } = folderFields(host.plugin.settings);
+        this.url = url;
+        this.notePath = path;
         this.username = host.plugin.settings.username;
         this.selectedSecretId = host.plugin.settings.secretId;
     }
@@ -53,13 +68,17 @@ export class ConnectionSection {
 
     resetDraft = () => {
         const { settings } = this.host.plugin;
-        this.url = settings.webDavUrl;
+        const { url, path } = folderFields(settings);
+        this.url = url;
+        this.notePath = path;
         this.username = settings.username;
         this.selectedSecretId = settings.secretId;
         this.password = '';
         this.newCredentialName = '';
         this.useNewPassword = false;
         if (this.urlInput) this.urlInput.value = this.url;
+        if (this.pathInput) this.pathInput.value = this.notePath;
+        this.updatePathSummary();
         if (this.usernameInput) this.usernameInput.value = this.username;
         if (this.passwordInput) this.passwordInput.value = '';
         if (this.nameInput) { this.nameInput.value = ''; this.nameInput.removeAttribute('aria-invalid'); }
@@ -76,9 +95,10 @@ export class ConnectionSection {
 
     private hasDraftChanges(): boolean {
         const { settings } = this.host.plugin;
+        const { url, path } = folderFields(settings);
         return this.useNewPassword
             || this.selectedSecretId !== settings.secretId
-            || this.url.trim() !== settings.webDavUrl
+            || this.url.trim() !== url || this.notePath.trim() !== path
             || this.username.trim() !== settings.username;
     }
 
@@ -196,7 +216,7 @@ export class ConnectionSection {
             if (!this.useNewPassword && !this.selectedSecretId) {
                 throw new UserError(t('尚未选择凭据。请选择已有条目，或点击“新建 Keychain”。', 'No credential selected. Choose an existing entry or select New Keychain.'));
             }
-            const webDavUrl = normalizeWebDavUrl(this.url);
+            const folder = resolveWebDavFolder(this.url, this.notePath);
             const account = this.username.trim();
             const existingSecretId = this.useNewPassword ? '' : this.selectedSecretId;
             let newName: string | undefined;
@@ -209,7 +229,7 @@ export class ConnectionSection {
             if (!testPassword) {
                 throw new UserError(this.useNewPassword ? t('请填写新密码。', 'Enter your new password.') : t('请选择可用凭据，或使用新密码。', 'Choose an available credential or use a new password.'));
             }
-            const files = await WebDAVClient.testConnection(webDavUrl, account, testPassword, controller.signal);
+            const files = await WebDAVClient.testConnection(folder.webDavUrl, account, testPassword, controller.signal);
             if (!active()) return;
             const count = files.filter(file => !file.isCollection && new URL(file.href).pathname.toLowerCase().endsWith('.an')).length;
             if (!save) {
@@ -221,21 +241,13 @@ export class ConnectionSection {
             if (plugin.syncing) throw new UserError(t('刷新正在进行，请稍后重新保存。', 'A refresh is running. Save again after it finishes.'));
             this.status.dataset.state = 'saving';
             this.status.setText(t('连接已验证，正在等待保存…', 'Connection verified; waiting to save…'));
-            const committed = await plugin.saveConnection(webDavUrl, account, testPassword, active, existingSecretId || undefined, newName, () => {
+            const committed = await plugin.saveConnection(folder, account, testPassword, active, existingSecretId || undefined, newName, () => {
                 this.status?.setText(t('正在保存连接…', 'Saving connection…'));
                 this.committing = true;
                 this.updateCredentialControls();
             });
             if (!committed || !active()) return;
-            this.updateCredentialDetails();
-            this.password = '';
-            if (this.passwordInput) this.passwordInput.value = '';
-            this.newCredentialName = '';
-            if (this.nameInput) this.nameInput.value = '';
-            this.selectedSecretId = plugin.settings.secretId;
-            this.refreshCredentialOptions();
-            this.useNewPassword = false;
-            this.updateCredentialControls();
+            this.resetDraft();
             this.status.dataset.state = 'saved';
             this.status.setText(t('连接成功并已保存，发现 ', 'Connection saved; found ') + count + t(' 个笔记文件。', ' annotation files.') +
                 (count ? '' : t(' 请确认备份目录。', ' Check the backup folder.')));
@@ -284,7 +296,7 @@ export class ConnectionSection {
         setting.addText(text => {
             this.urlInput = text.inputEl;
             this.controls.add(text.inputEl);
-            text.setValue(this.url).setPlaceholder('https://…/dav/Books/.Notes/').onChange(value => {
+            text.setValue(this.url).setPlaceholder('https://example.com/dav/MoonReader/').onChange(value => {
                 const changedServer = this.serverOrigin(value) !== this.serverOrigin(this.url);
                 this.url = value;
                 if (changedServer) this.resetCredentialSelection();
@@ -292,6 +304,31 @@ export class ConnectionSection {
             });
         });
         return () => { if (this.host.isCurrentOwner(currentOwner)) this.host.onHide(); };
+    }
+
+    private updatePathSummary() {
+        this.pathSummary?.setText(t('高级设置 · ', 'Advanced · ') +
+            (this.notePath.trim() || t('直接读取上述目录', 'Use the folder above directly')));
+    }
+
+    private renderPathField(setting: Setting) {
+        const details = setting.settingEl.parentElement?.createEl('details', { cls: 'moonreader-note-path' });
+        if (details) {
+            setting.settingEl.before(details);
+            this.pathSummary = details.createEl('summary');
+            this.updatePathSummary();
+            details.appendChild(setting.settingEl);
+        }
+        setting.settingEl.addClass('moonreader-connection-field');
+        setting.addText(text => {
+            this.pathInput = text.inputEl;
+            this.controls.add(text.inputEl);
+            text.setValue(this.notePath).setPlaceholder(t('直接读取上述目录', 'Use the folder above directly')).onChange(value => {
+                this.notePath = value;
+                this.updatePathSummary();
+                this.updateDirtyStatus();
+            });
+        });
     }
 
     private renderUsernameField(setting: Setting) {
@@ -439,8 +476,13 @@ export class ConnectionSection {
             items: [
                 {
                     name: t('WebDAV 目录地址', 'WebDAV folder URL'),
-                    desc: t('填写包含 .an 备份文件的目录地址。', 'Folder URL containing your .an backup files.'),
+                    desc: t('粘贴静读天下中配置的 WebDAV 地址。', 'Paste the WebDAV URL configured in Moon+ Reader.'),
                     render: setting => this.renderUrlField(setting)
+                },
+                {
+                    name: t('笔记相对路径', 'Relative notes path'),
+                    desc: t('默认目录为 ', 'Default folder is ') + DEFAULT_NOTE_PATH + t('。如果上方地址已指向 .an 文件所在目录，可留空。', '. Leave blank if the URL already points to the folder containing .an files.'),
+                    render: setting => this.renderPathField(setting)
                 },
                 {
                     name: t('账号', 'Username'),

@@ -1,5 +1,21 @@
 # 更新记录 / Changelog
 
+## 0.8.0
+
+### WebDAV 连接
+
+- 新建连接时，直接粘贴静读天下里配置的 WebDAV 地址。插件默认从 `Apps/Books/.Moon+/Cache/` 读取高亮和批注。粘贴完整目录地址也不会重复添加这段路径。
+- 备份在其他目录时，展开「高级设置」修改「笔记相对路径」。留空可直接读取上方地址。升级后已有连接继续使用原目录和缓存。
+
+**已安装误发版本 0.20.0 的用户**可能收不到更新提示。请退出 Obsidian，用本页的 `main.js`、`manifest.json` 和 `styles.css` 覆盖笔记库中 `.obsidian/plugins/obsidian-moonreader-sync/` 下的同名文件，保留 `data.json` 和缓存，然后重启。
+
+### WebDAV setup
+
+- For a new connection, paste the WebDAV URL you use in Moon+ Reader. The plugin reads highlights and annotations from `Apps/Books/.Moon+/Cache/` by default. Pasting the full folder URL also works without repeating the path.
+- If your backups are elsewhere, open **Advanced** and edit **Relative notes path**. Leave it blank to use the URL directly. Existing connections keep their folders and cached books.
+
+**If you installed the misnumbered 0.20.0 release**, Obsidian may skip this update. Quit Obsidian and replace only `main.js`, `manifest.json` and `styles.css` in your vault's `.obsidian/plugins/obsidian-moonreader-sync/` folder with the files from this release. Keep `data.json` and the cache, then restart Obsidian.
+
 ## 0.7.1
 
 ### 版本号更正

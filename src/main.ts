@@ -1,5 +1,5 @@
 import { Plugin, MarkdownView, Modal, normalizePath } from 'obsidian';
-import { MoonReaderSyncSettings, DEFAULT_SETTINGS, isNoteOrder } from './settings';
+import { MoonReaderSyncSettings, DEFAULT_SETTINGS, isNoteOrder, type WebDavFolder } from './settings';
 import { MoonReaderWebDAVSettingTab } from './ui/settingTab';
 import { WebDAVClient, normalizeWebDavUrl } from './utils/webdav';
 import { BookSuggestModal } from './ui/bookSuggestModal';
@@ -38,9 +38,12 @@ export default class MoonReaderSyncPlugin extends Plugin {
     async onload() {
         const raw: unknown = await this.loadData();
         const saved: Record<string, unknown> = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+        const webDavUrl = typeof saved.webDavUrl === 'string' ? saved.webDavUrl : DEFAULT_SETTINGS.webDavUrl;
+        const notePath = typeof saved.webDavNotePath === 'string' ? saved.webDavNotePath : DEFAULT_SETTINGS.webDavNotePath;
         // Only current fields are retained; legacy ciphertext is never loaded or migrated.
         this.settings = {
-            webDavUrl: typeof saved.webDavUrl === 'string' ? saved.webDavUrl : DEFAULT_SETTINGS.webDavUrl,
+            webDavUrl,
+            webDavNotePath: !webDavUrl || webDavUrl.endsWith('/' + notePath) ? notePath : '',
             username: typeof saved.username === 'string' ? saved.username : DEFAULT_SETTINGS.username,
             secretId: typeof saved.secretId === 'string' ? saved.secretId : '',
             noteOrder: isNoteOrder(saved.noteOrder) ? saved.noteOrder : DEFAULT_SETTINGS.noteOrder,
@@ -123,7 +126,9 @@ export default class MoonReaderSyncPlugin extends Plugin {
         this.notify();
         this.resumeWarmup();
     }
-    async saveConnection(webDavUrl: string, username: string, password: string, isActive: () => boolean, existingSecretId?: string, newCredentialName?: string, onCommit?: () => void) {
+    async saveConnection(address: string | WebDavFolder, username: string, password: string, isActive: () => boolean, existingSecretId?: string, newCredentialName?: string, onCommit?: () => void) {
+        const folder = typeof address === 'string' ? { webDavUrl: address, webDavNotePath: '' } : address;
+        const { webDavUrl } = folder;
         const canCommit = () => !this.disposed && isActive();
         if (!canCommit()) return false;
         const verifyCredential = (id: string) => {
@@ -137,13 +142,13 @@ export default class MoonReaderSyncPlugin extends Plugin {
             if (this.app.secretStorage.getSecret(existingSecretId) !== password) {
                 throw new UserError(t('所选凭据已更改或不可用，请重新测试后保存。', 'The selected credential changed or is unavailable. Test again before saving.'));
             }
-            if (!await this.updateSettings({ webDavUrl, username, secretId: existingSecretId }, () => verifyCredential(existingSecretId))) return false;
+            if (!await this.updateSettings({ ...folder, username, secretId: existingSecretId }, () => verifyCredential(existingSecretId))) return false;
             await this.loadSavedConnection(); return true;
         }
         if (newCredentialName === undefined && this.settings.secretId && username === this.settings.username &&
             new URL(webDavUrl).origin === new URL(this.settings.webDavUrl).origin &&
             this.app.secretStorage.getSecret(this.settings.secretId) === password) {
-            if (!await this.updateSettings({ webDavUrl, username }, () => verifyCredential(this.settings.secretId))) return false;
+            if (!await this.updateSettings({ ...folder, username }, () => verifyCredential(this.settings.secretId))) return false;
             await this.loadSavedConnection(); return true;
         }
         const secretId = this.validateNewCredentialName(newCredentialName ?? this.suggestCredentialName(webDavUrl));
@@ -158,7 +163,7 @@ export default class MoonReaderSyncPlugin extends Plugin {
             this.app.secretStorage.setSecret(secretId, password);
             if (this.app.secretStorage.getSecret(secretId) !== password) throw new Error('Secret storage did not retain the credential');
             this.clearedCredentialNames.delete(secretId);
-            if (!await this.updateSettings({ webDavUrl, username, secretId }, () => verifyCredential(secretId))) {
+            if (!await this.updateSettings({ ...folder, username, secretId }, () => verifyCredential(secretId))) {
                 clearCreatedCredential(); return false;
             }
         } catch (error) {
@@ -187,6 +192,12 @@ export default class MoonReaderSyncPlugin extends Plugin {
         this.lastChecked = '';
         this.libraryPhase = 'cached';
         this.librarySummary = '';
+        if (!this.settings.webDavUrl) {
+            this.cache = { version: 1, source: '', checkedAt: '', books: [] };
+            this.status = this.connectionStatus();
+            this.notify();
+            return;
+        }
         try {
             const source = this.currentSource();
             this.cache = await readCache(this.app.vault.adapter, this.cachePath(source), source, this.settings.webDavUrl);

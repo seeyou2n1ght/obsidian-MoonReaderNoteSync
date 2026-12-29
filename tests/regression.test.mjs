@@ -284,6 +284,24 @@ test('vault adapter write and rename failures preserve the previous cache and cl
         assert.equal((await fs.readdir(root)).some(name => name.endsWith('.tmp')), false);
     }
 });
+test('Moon+ Reader paths preserve the root and recognize complete directory segments', () => {
+    const { resolveWebDavFolder } = module.exports;
+    const path = 'Apps/Books/.Moon+/Cache/';
+    const root = 'https://example.test/dav/My%20Backups/MoonReader/';
+    const full = root + path;
+    for (const address of [root, root.slice(0, -1), full, full.slice(0, -1)]) {
+        assert.deepEqual(resolveWebDavFolder(address, path), { webDavUrl: full, webDavNotePath: path });
+    }
+    const escaped = full.replace('+', '%2B');
+    assert.equal(resolveWebDavFolder(escaped, path).webDavUrl, escaped);
+    const similar = root + 'My' + path;
+    assert.equal(resolveWebDavFolder(similar, path).webDavUrl, similar + path);
+    assert.equal(resolveWebDavFolder(root, ' /书 摘//Cache ').webDavUrl, root + encodeURIComponent('书 摘') + '/Cache/');
+    assert.equal(resolveWebDavFolder(root, ' ').webDavUrl, root);
+    for (const invalid of ['https://other.test/', '//other.test/', '../other', '%2e%2e/other', 'x%2fy', 'a\\b', 'a?b', 'a#b']) {
+        assert.throws(() => resolveWebDavFolder(root, invalid), /relative folder path/);
+    }
+});
 test('WebDAV URLs preserve encoded path characters and reject cross-origin download before auth', async () => {
     assert.equal(normalizeWebDavUrl('https://example.test/dav/a%23b'), 'https://example.test/dav/a%23b/');
     assert.throws(() => normalizeWebDavUrl('https://user:password@example.test/dav/'));

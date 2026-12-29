@@ -621,9 +621,19 @@
     width: 100%;
 }
 .moonreader-connection-card .moonreader-connection-url,
+.moonreader-connection-card .moonreader-note-path,
 .moonreader-connection-card .moonreader-keychain,
 .moonreader-connection-card .moonreader-connection-actions {
     grid-column: 1 / -1;
+}
+.moonreader-note-path > summary {
+    font-size: var(--font-ui-small);
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+}
+.moonreader-note-path > .setting-item {
+    border: 0;
+    padding: 12px 0 0;
 }
 .moonreader-connection-card .moonreader-credential-controls {
     padding: 0;

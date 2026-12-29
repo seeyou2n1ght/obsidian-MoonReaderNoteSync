@@ -1,5 +1,6 @@
 import { requestUrl } from 'obsidian';
 import { t, UserError } from '../i18n';
+import type { WebDavFolder } from '../settings';
 
 export interface WebDAVFile {
     href: string;
@@ -17,6 +18,34 @@ export function normalizeWebDavUrl(value: string): string {
         throw new UserError(t('请输入完整的 HTTP(S) WebDAV 目录地址，账号和密码请单独填写。', 'Enter a full HTTP(S) WebDAV folder URL; enter credentials separately.'));
     }
 }
+export function resolveWebDavFolder(address: string, relativePath: string): WebDavFolder {
+    const webDavUrl = normalizeWebDavUrl(address);
+    const path = relativePath.trim();
+    if (!path) return { webDavUrl, webDavNotePath: '' };
+
+    const parts = path.split('/').filter(Boolean);
+    try {
+        if (!parts.length || path.startsWith('//') || /^[a-z][a-z\d+.-]*:/i.test(parts[0]) || /[?#\r\n\t]/.test(path)) throw new Error();
+        for (const part of parts) {
+            const name = decodeURIComponent(part);
+            if (name === '.' || name === '..' || /[/\\]/.test(name)) throw new Error();
+        }
+    } catch {
+        throw new UserError(t('请输入相对目录，不能包含网址或上级目录。留空可直接读取 WebDAV 地址。', 'Enter a relative folder path without a URL or parent directory. Leave it blank to use the WebDAV folder directly.'));
+    }
+
+    const url = new URL(webDavUrl);
+    const base = url.pathname;
+    const tail = base.split('/').slice(-parts.length - 1).join('/');
+    url.pathname += parts.join('/') + '/';
+    const suffix = url.pathname.slice(base.length);
+    // A pasted folder may use %2B for the literal plus sign in .Moon+.
+    if (tail.replace(/%2B/gi, '+') === suffix.replace(/%2B/gi, '+')) {
+        return { webDavUrl, webDavNotePath: tail };
+    }
+    return { webDavUrl: url.href, webDavNotePath: suffix };
+}
+
 export class WebDAVClient {
     private url: string;
     constructor(url: string, private username: string, private password: string, private signal?: AbortSignal, private timeoutMs = 30_000) {

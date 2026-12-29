@@ -30,12 +30,14 @@ Source code archives are not built plugin packages. When updating, replace only 
 
 ### Connect your backup
 
-In Moon+ Reader, enable WebDAV backup/sync for reading positions and annotations, and locate the folder containing `.an` files (for example, Jianguoyun typically uses `https://dav.jianguoyun.com/dav/Books/.Notes/` with an app password rather than your account login password; `.Notes` may be a hidden folder).
+In Moon+ Reader, enable WebDAV sync for reading positions and annotations and run a backup.
 
-1. In the plugin settings, enter the **WebDAV folder URL** and **Username**.
+1. Paste the URL you configured in Moon+ Reader (for example, `https://example.com/dav/MoonReader/`) into **WebDAV folder URL** and enter your **Username**. The plugin looks for `.an` files under `Apps/Books/.Moon+/Cache/` by default. You can also paste the full URL ending in that path.
 2. Choose an entry from **Saved Keychains**, or select **New Keychain** and enter a name and password or app password.
 3. Optionally select **Test connection**; testing does not save anything. Apply the connection with **Verify and save connection**, or **Create Keychain and save connection** for a new entry.
 4. Open the library from the ribbon button or the **Browse and import notes** command.
+
+If your files are elsewhere, open **Advanced** and change **Relative notes path**. Leave it blank to use the URL directly. Existing connections keep their original folders after an upgrade. For Jianguoyun, use an **app password**.
 
 Keychain names accept lowercase letters, numbers and dashes, up to 64 characters. Existing names cannot be overwritten. Changing the account or server requires choosing a credential again. Manage existing entries in Obsidian Keychain.
 

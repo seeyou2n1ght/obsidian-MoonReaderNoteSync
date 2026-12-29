@@ -158,6 +158,11 @@ test('CSS layout keeps modal height fixed on preview expand, clips scroll below 
     await cdp.send('Runtime.enable');
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
 
+    const connection = new h.MoonReaderWebDAVSettingTab(h.app, h.plugin, () => {}, true);
+    connection.renderConnection();
+    t.after(() => connection.hide());
+    const card = connection.containerEl.querySelector('.moonreader-connection-card');
+    card.querySelector(':scope > .moonreader-connection-field:not(.moonreader-connection-url)').id = 'username-item';
     const html = `<!doctype html><html><head><meta charset="utf-8"><style>
         :root {
             --background-primary: #1e1e24;
@@ -190,13 +195,8 @@ test('CSS layout keeps modal height fixed on preview expand, clips scroll below 
         ${styles}
     </style></head><body>
         ${modal.modalEl.outerHTML}
-        <div class="moonreader-settings moonreader-connection-group" style="width: 680px; margin-top: 24px;">
-            <div class="moonreader-connection-card">
-                <div class="setting-item moonreader-connection-field moonreader-connection-url"><div class="setting-item-info">URL</div><div class="setting-item-control"><input type="text"></div></div>
-                <div class="setting-item moonreader-connection-field" id="username-item"><div class="setting-item-info">Username</div><div class="setting-item-control"><input type="text"></div></div>
-                <div class="setting-item moonreader-keychain"><div class="setting-item-info">Keychain</div><div class="setting-item-control"></div></div>
-                <div class="setting-item moonreader-connection-actions"><div class="setting-item-control"></div></div>
-            </div>
+        <div class="moonreader-settings moonreader-connection-group" style="max-width: 680px; margin-top: 24px;">
+            ${card.outerHTML}
         </div>
     </body></html>`;
 
@@ -225,6 +225,8 @@ test('CSS layout keeps modal height fixed on preview expand, clips scroll below 
         const rRect = reading.getBoundingClientRect();
         const card = document.querySelector('.moonreader-connection-card');
         const urlEl = document.querySelector('.moonreader-connection-url');
+        const path = card.querySelector('.moonreader-note-path');
+        path.open = true;
         const userEl = document.getElementById('username-item');
         return {
             h3, h172,
@@ -236,6 +238,7 @@ test('CSS layout keeps modal height fixed on preview expand, clips scroll below 
             modalOverflowX: modal.scrollWidth > modal.clientWidth,
             bodyOverflowX: body.scrollWidth > body.clientWidth,
             urlWidth: urlEl.getBoundingClientRect().width,
+            pathWidth: path.querySelector('input').getBoundingClientRect().width,
             cardInnerWidth: card.clientWidth - 36,
             usernameBorderTop: getComputedStyle(userEl).borderTopWidth
         };
@@ -248,6 +251,7 @@ test('CSS layout keeps modal height fixed on preview expand, clips scroll below 
     assert.equal(desktop.modalOverflowX, false);
     assert.equal(desktop.bodyOverflowX, false);
     assert.ok(desktop.urlWidth >= desktop.cardInnerWidth - 2, 'WebDAV URL field must span full connection card width');
+    assert.ok(Math.abs(desktop.pathWidth - desktop.urlWidth) <= 1, 'Advanced path should align with the URL');
     assert.equal(desktop.usernameBorderTop, '0px', 'Username field must not show a stray top divider');
 
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 500, height: 700, deviceScaleFactor: 1, mobile: false });
@@ -273,7 +277,7 @@ test('CSS layout keeps modal height fixed on preview expand, clips scroll below 
             const body = document.querySelector('.moonreader-reading-body');
             const results = {
                 bodyHeight: body.clientHeight,
-                overflow: ['.modal-content', '.moonreader-preview-toolbar', '.moonreader-import-actions'].filter(selector => {
+                overflow: ['.modal-content', '.moonreader-preview-toolbar', '.moonreader-import-actions', '.moonreader-note-path'].filter(selector => {
                     const el = document.querySelector(selector);
                     return el.scrollWidth > el.clientWidth + 1;
                 }),
